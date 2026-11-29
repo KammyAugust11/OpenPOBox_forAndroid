@@ -197,6 +197,11 @@ private var shiftKeyView: TextView? = null
 private var candidateExpandKeyView: View? = null
 private var spaceKeyView: View? = null
 
+/** Bottom-right key (Touch 6.2): state-dependent - 確定
+* while a composition is pending, 改行 when idle. Its label
+* follows the composition via updateEnterKey(). */
+private var enterKeyView: TextView? = null
+
 /** Form chosen with the 英数カナ key, overriding the kana
 * rendering of the composing text until it changes. */
 private var formOverride: String? = null
@@ -792,11 +797,14 @@ repeatable = true, function = true)
 
 // Bottom row in POBox Touch 6.2 order, all function-tinted:
 // mode / 123 / 、 / candidates / 。 / cursor-left /
-// cursor-right / confirm. There is no wide space key: the
-// confirm key commits the composing kana as-is （無変換確定）,
-// and in English mode the candidates slot becomes the space
-// key instead (both keys are built; visibility follows the
-// mode). Newline lives on the confirm key's flick-up.
+// cursor-right / confirm-enter. There is no wide space key:
+// the confirm key commits the composing kana as-is
+// （無変換確定）, and in English mode the candidates slot
+// becomes the space key instead (both keys are built;
+// visibility follows the mode). The bottom-right key is
+// state-dependent, as in Touch 6.2: 確定 while a composition
+// is pending, 改行 (a plain tap) when idle - see
+// updateEnterKey().
 val bottom = LinearLayout(this).apply {
 orientation = LinearLayout.HORIZONTAL
 gravity = Gravity.CENTER
@@ -831,9 +839,11 @@ bottom.addView(plainKey("。", function = true) { insertLiteral("。")})
 bottom.addView(plainKey("◀", repeatable = true, function = true) { onCursorKey(left = true)})
 bottom.addView(plainKey("▶", repeatable = true, function = true) { onCursorKey(left = false)})
 bottom.addView(
-flickKey(label = "確定", flickLabel = "改行",
-onTap = { onSpaceOrCommit()}, onFlick = { onEnterKey()}, function = true,
+flickKey(label = if (composing.isNotEmpty()) "確定" else "改行",
+flickLabel = null,
+onTap = { onConfirmOrEnterKey()}, function = true,
 fitLabel = true)
+.also { enterKeyView = it}
 )
 layout.addView(bottom)
 updateModeRowKeys()
@@ -1338,26 +1348,31 @@ currentInputConnection?.sendKeyEvent(KeyEvent(KeyEvent.ACTION_UP, code))
 }
 
 /**
-* Enter (the confirm key's flick-up): finalise a pending
-* composition first, then break. Japanese letter input
-* finalises as raw kana （無変換確定）; English mode and
-* non-letter compositions keep the established behaviour
-* (top candidate / raw text).
+* The bottom-right key's tap (Touch 6.2, state-dependent):
+* with a composition pending it is the confirm key (the
+* established onSpaceOrCommit behaviour - 無変換確定 for a
+* Japanese letter composition, the word commit in English
+* mode); with nothing composing it is the enter key and
+* inserts a newline via sendEnterKey(). The key's label
+* follows the same rule (see updateEnterKey). An earlier
+* build hid the newline on this key's flick-up instead;
+* that was an invented behaviour with no POBox lineage and
+* is removed.
 */
-private fun onEnterKey() {
-if (composing.isNotEmpty()) {
-// Enter finalises the whole composition before the
-// break; a cursor split does not apply to it.
-clearSplitAndRefresh()
-if (!englishMode && composing.any { it.isLetter()}) {
-commitComposingKana()
-} else if (!englishMode &&!showingContextCandidates && candidates.isNotEmpty()) {
-commitCandidate(0)
-} else {
-finalizeComposingRaw()
+private fun onConfirmOrEnterKey() {
+if (composing.isNotEmpty()) onSpaceOrCommit() else sendEnterKey()
 }
-}
-sendEnterKey()
+
+/**
+* Keeps the bottom-right key's label in step with the
+* composition: 確定 while composing, 改行 when idle (both
+* modes). Called from renderCandidates() and
+* clearComposing(), which together cover every composition
+* change point (typing, deletion, commits, mode switches,
+* input finish).
+*/
+private fun updateEnterKey() {
+enterKeyView?.text = if (composing.isNotEmpty()) "確定" else "改行"
 }
 
 /**
@@ -2382,6 +2397,7 @@ return sb.toString()
 }
 
 private fun renderCandidates() {
+updateEnterKey()
 candidateBar.removeAllViews()
 candidates.forEachIndexed { index, cand ->
 // Empty candidates (the engine's empty-pattern fallback)
@@ -2429,6 +2445,7 @@ candidates = emptyList()
 showingContextCandidates = false
 if (::candidateBar.isInitialized) candidateBar.removeAllViews()
 if (::readingLabel.isInitialized) readingLabel.text = ""
+updateEnterKey()
 currentInputConnection?.finishComposingText()
 // The composing is gone: drop any assist-keyboard
 // next-character constraints with it.
@@ -2705,9 +2722,10 @@ var COLOR_SUBTEXT = Color.rgb(0x44, 0x44, 0x44)
 const val CANDIDATE_BAR_HEIGHT_DP = 56
 const val KEY_HEIGHT_DP = 52
 // 12dp of upward travel arms a flick: at the previous 24dp
-// (nearly half the key height) a short, quick flick-up on
-// the confirm key often ended before the threshold was
-// crossed and the newline flick did not register.
+// (nearly half the key height) a short, quick flick-up
+// often ended before the threshold was crossed and the
+// flick did not register (the old newline flick on the
+// confirm key was the reported case).
 const val FLICK_THRESHOLD_DP = 12
 const val FLICK_PREVIEW_DP = 56
 const val REPEAT_INITIAL_DELAY_MS = 400L
