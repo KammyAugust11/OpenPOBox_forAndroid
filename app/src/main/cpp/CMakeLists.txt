@@ -11,6 +11,8 @@ project(pobox C)
 # Added for this app (not part of OpenPOBox):
 #   pbconv.c      - sentence (multi-word) conversion on top of the
 #                   POBox dictionaries
+#   pblex.c       - the conversion lexicon (assets/pblex.bin): word
+#                   and connection costs for pbconv.c
 # Excluded on purpose:
 #   pbserver.c / server.c - main() and the TCP socket server loop;
 #                           the Android IME calls the API in-process.
@@ -26,6 +28,7 @@ add_library(pobox SHARED
     engine/asearch.c
     engine/romakana_he.c
     engine/pbconv.c
+    engine/pblex.c
 )
 
 # The engine is the UNIX implementation (see poboxlib.c header), and

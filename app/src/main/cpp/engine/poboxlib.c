@@ -6,8 +6,10 @@
 //
 
 #include <stdio.h>
+#include <string.h>
 #include <strings.h>
 #include <stdlib.h>
+#include <unistd.h>
 #include "asearch.h"
 #include "romakana.h"
 #include "poboxlib.h"
@@ -38,6 +40,14 @@ static long timeend()
 #define UCHAR unsigned char
 
 #define MAXWORDLEN 200
+
+/* Most entries a writable (learning) dictionary keeps.  Every
+ * selection adds up to two entries and nothing ever removed
+ * one, so the dictionary - and with it the cost of every search,
+ * of every registration and of every save - grew without bound.
+ * Entries are kept most recent first; past the limit the oldest
+ * are dropped. */
+#define MAXLEARNENTRIES 20000
 
 /*
  * EUC-JP -> UTF-8 conversion for engine-generated kana.
@@ -275,9 +285,20 @@ POBOX_INT pobox_regent(POBoxDict *pbdict, POBOX_INT nth,
 	}
 
 	// 新しいエントリを登録
-	dict->entry[nth].word = strdup(word);
-	dict->entry[nth].pat = strdup(pat);
-	dict->entry[nth].context = (context ? strdup(context) : NULL);
+	{
+		/* An entry with a NULL word or pattern would crash the
+		 * first strcmp() over the dictionary: on an allocation
+		 * failure the entry is not registered at all. */
+		char *nw = strdup(word), *np = strdup(pat);
+		char *nc = (context ? strdup(context) : NULL);
+		if(nw == NULL || np == NULL || (context && nc == NULL)){
+			free(nw); free(np); free(nc);
+			return -1;
+		}
+		dict->entry[nth].word = nw;
+		dict->entry[nth].pat = np;
+		dict->entry[nth].context = nc;
+	}
 
 	if(nth >= dict->nentries){
 		dict->nentries = nth + 1;
@@ -320,7 +341,7 @@ POBOX_INT pobox_delent(POBoxDict *pbdict, POBOX_INT nth)
 	dict = findpbdict(pbdict);
 	if(dict == NULL) return -1;
 
-	if(nth >= dict->nentries) return -1;
+	if(nth < 0 || nth >= dict->nentries) return -1;
 
 #ifndef USEGC
 	if(dict->entry[nth].word) free(dict->entry[nth].word);
@@ -342,9 +363,8 @@ POBOX_INT pobox_delent(POBoxDict *pbdict, POBOX_INT nth)
 POBOX_INT pobox_usedict(POBoxDict *pbdict)
 {
 	FILE *f;
-	char p[MAXWORDLEN],w[MAXWORDLEN],c[MAXWORDLEN];
 	char buf[1000];
-	int i,n;
+	int i;
 	int nwords = 0;
 	Dict *dict;
 
@@ -380,20 +400,42 @@ POBOX_INT pobox_usedict(POBoxDict *pbdict)
 			if(f == NULL) return -1;
 			ndictionaries++;
 			nwords = 0;
-			while(fgets(buf,1000,f)){
-				if(buf[0] == '#') continue;
-				n = sscanf(buf,"%s\t%s\t%s",p,w,c);
-				if(n == 3){
-					pobox_regent(pbdict,nwords,w,p,c);
-					nwords++;
+			/* One entry per line: pattern TAB word [TAB context].
+			 * The fields used to be read with sscanf("%s") into
+			 * 200-byte buffers with no width limit, so a single
+			 * long field (a long learned word is enough) overran
+			 * the stack; "%s" also stopped at any space, which
+			 * turned the rest of a word containing one into its
+			 * "context".  Lines are now split at the TABs, and an
+			 * entry with an empty or over-long field is skipped. */
+			while(fgets(buf,sizeof(buf),f)){
+				char *p, *w, *c, *t;
+				size_t len = strlen(buf);
+				if(len > 0 && buf[len-1] != '\n' && !feof(f)){
+					/* Longer than any valid entry: drop the
+					 * whole line, not just its first part. */
+					int ch;
+					while((ch = fgetc(f)) != EOF && ch != '\n');
 					continue;
 				}
-				n = sscanf(buf,"%s\t%s",p,w);
-				if(n == 2){
-					pobox_regent(pbdict,nwords,w,p,NULL);
-					nwords++;
-					continue;
+				while(len > 0 && (buf[len-1] == '\n' || buf[len-1] == '\r'))
+					buf[--len] = '\0';
+				if(buf[0] == '#' || buf[0] == '\0') continue;
+				p = buf;
+				w = strchr(p,'\t');
+				if(w == NULL) continue;
+				*w++ = '\0';
+				c = strchr(w,'\t');
+				if(c){
+					*c++ = '\0';
+					if((t = strchr(c,'\t')) != NULL) *t = '\0';
+					if(*c == '\0') c = NULL;
 				}
+				if(*p == '\0' || *w == '\0') continue;
+				if(strlen(p) >= MAXWORDLEN || strlen(w) >= MAXWORDLEN ||
+				   (c && strlen(c) >= MAXWORDLEN)) continue;
+				if(pobox_regent(pbdict,nwords,w,p,c) == 0)
+					nwords++;
 			}
 			fclose(f);
 		}
@@ -434,7 +476,8 @@ printf("lookup dict init end\n");
 POBOX_INT pobox_save(POBoxDict *pbdict)
 {
 	FILE *f;
-	int i;
+	int i,j;
+	int failed = 0;
 	UCHAR *c,*w,*p;
 	Dict *dict;
 
@@ -452,10 +495,12 @@ POBOX_INT pobox_save(POBoxDict *pbdict)
 			if(pbdict->type == POBOXDICT_STANDARD){
 				f = fopen(pbdict->name,"w");
 				if(f == NULL) return -1;
-				for(i=0;i< dict->nentries;i++){
-					w = dict->entry[i].word;
-					p = dict->entry[i].pat;
-					c = dict->entry[i].context;
+				/* (The entry loop used to reuse the dictionary
+				 * loop's own counter.) */
+				for(j=0;j< dict->nentries;j++){
+					w = dict->entry[j].word;
+					p = dict->entry[j].pat;
+					c = dict->entry[j].context;
 					if(w && *w && p && *p && c && *c){
 						fprintf(f,"%s\t%s\t%s\n",p,w,c);
 					}
@@ -463,7 +508,12 @@ POBOX_INT pobox_save(POBoxDict *pbdict)
 						fprintf(f,"%s\t%s\n",p,w);
 					}
 				}
-				fclose(f);
+				/* A failed write (storage full) must be reported:
+				 * the caller replaces the real file with this one
+				 * only when it is complete. */
+				if(fflush(f) != 0 || ferror(f)) failed = 1;
+				if(!failed && fsync(fileno(f)) != 0) failed = 1;
+				if(fclose(f) != 0) failed = 1;
 			}
 
 #ifdef USESARY
@@ -473,7 +523,7 @@ POBOX_INT pobox_save(POBoxDict *pbdict)
 #endif
 		}
 	}
-	return 0;
+	return failed ? -1 : 0;
 }
 
 //
@@ -493,11 +543,14 @@ POBOX_INT pobox_getdictlist(POBoxDict *dictlist[], int limit)
 //
 POBOX_INT pobox_setattr(POBoxDict *dict, POBoxDict *newdict)
 {
+	return 0;	/* not implemented (the original returned nothing) */
 }
 
 //
 // 辞書に単語を登録
 //
+static int field_ok(const UCHAR *s, int ispattern);
+
 POBOX_INT pobox_regword(POBoxDict *pbdict, UCHAR *word,
         UCHAR *pat, UCHAR *context)
 {
@@ -514,6 +567,13 @@ POBOX_INT pobox_regword(POBoxDict *pbdict, UCHAR *word,
 
 	if(! (word && *word && pat && *pat)) return -1;
 
+	/* The dictionary file is one entry per line with TAB-separated
+	 * fields: a field containing a TAB or a line break would split
+	 * into bogus entries when the file is read back, and an
+	 * over-long one cannot be read back at all. */
+	if(!field_ok(word,0) || !field_ok(pat,1)) return -1;
+	if(context && *context && !field_ok(context,0)) context = NULL;
+
 	// 単語学習
 	for(i=0;i< dict->nentries;i++){
 		if(strcmp(dict->entry[i].word,word)==0 && strcmp(dict->entry[i].pat,pat)==0 &&
@@ -521,7 +581,7 @@ POBOX_INT pobox_regword(POBoxDict *pbdict, UCHAR *word,
 			break;
 	}
 	if(i == dict->nentries){ // 新たに登録
-		pobox_regent(pbdict,i,word,pat,NULL);
+		if(pobox_regent(pbdict,i,word,pat,NULL) < 0) return -1;
 	}
 //printf("i=%d\n",i);
 	de = dict->entry[i];
@@ -538,11 +598,19 @@ POBOX_INT pobox_regword(POBoxDict *pbdict, UCHAR *word,
 				break;
 		}
 		if(i == dict->nentries){
-			pobox_regent(pbdict,i,word,pat,context);
+			if(pobox_regent(pbdict,i,word,pat,context) < 0){
+				dict->generation++;
+				return -1;
+			}
 		}
 		de = dict->entry[i];
 		for(j=i-1;j>=0;j--) dict->entry[j+1] = dict->entry[j];
 		dict->entry[0] = de;
+	}
+	/* Keep the learning dictionary bounded: drop the oldest. */
+	if(!pbdict->readonly){
+		while(dict->nentries > MAXLEARNENTRIES)
+			pobox_delent(pbdict,dict->nentries - 1);
 	}
 	dict->generation++;	/* entries were reordered */
 	return 0;
@@ -551,6 +619,21 @@ POBOX_INT pobox_regword(POBoxDict *pbdict, UCHAR *word,
 //
 // 辞書から単語を削除
 //
+/* 1 when s can be stored as a dictionary field: shorter than
+ * MAXWORDLEN and free of control characters (a pattern must not
+ * contain a space either: the search pattern syntax uses it as
+ * a wildcard). */
+static int field_ok(const UCHAR *s, int ispattern)
+{
+	int n = 0;
+	for(;*s;s++){
+		if(*s < 0x20 || *s == 0x7f) return 0;
+		if(ispattern && *s == ' ') return 0;
+		if(++n >= MAXWORDLEN) return 0;
+	}
+	return 1;
+}
+
 POBOX_INT pobox_delword(POBoxDict *pbdict, UCHAR *word, UCHAR *pat)
 {
 	int i,j;
@@ -684,6 +767,24 @@ void pobox_searchctx_searchmode(PoBoxSearchContext *ctx, POBOX_INT mode)
 	if(ctx == NULL) return;
 	ctx->exact = ((mode & POBOX_EXACT) ? 1 : 0);
 	ctx->approximate = ((mode | POBOX_APPROXIMATE) ? 1 : 0);
+}
+
+/* Turn the hiragana of an EUC-JP string into katakana, in place
+ * (lead byte A4 -> A5).  This used to be an inline loop stepping
+ * two bytes at a time over the whole string - but the string
+ * also holds single ASCII bytes (the still-unconverted tail of a
+ * reading: "ka" + "k"), after which the loop was out of step, ran
+ * past the terminator and went on reading, and patching,
+ * whatever followed the string in memory. */
+static void
+euc_hira_to_kata(UCHAR *s)
+{
+	while(*s){
+		if(*s < 0x80){ s++; continue; }
+		if(s[1] == '\0') break;
+		if(*s == 0xa4) *s = 0xa5;
+		s += 2;
+	}
 }
 
 static int
@@ -967,9 +1068,7 @@ search_impl(PoBoxSearchContext *ctx, UCHAR *pat, int nthreads)
 		pobox_euc_to_utf8(kana,kana_utf8,sizeof(kana_utf8));
 		de.word = kana_utf8;
 		addcand_ctx(ctx,&de);
-		for(s=kana;*s;s+=2){
-			if(*s == 0xa4) *s = 0xa5;
-		}
+		euc_hira_to_kata(kana);
 		pobox_euc_to_utf8(kana,kana_utf8,sizeof(kana_utf8));
 		de.word = kana_utf8;
 		addcand_ctx(ctx,&de);
@@ -1070,9 +1169,7 @@ search_impl(PoBoxSearchContext *ctx, UCHAR *pat, int nthreads)
 		pobox_euc_to_utf8(kana,kana_utf8,sizeof(kana_utf8));
 		de.word = kana_utf8;
 		addcand_ctx(ctx,&de);
-		for(s=kana;*s;s+=2){
-			if(*s == 0xa4) *s = 0xa5;
-		}
+		euc_hira_to_kata(kana);
 		pobox_euc_to_utf8(kana,kana_utf8,sizeof(kana_utf8));
 		de.word = kana_utf8;
 		addcand_ctx(ctx,&de);
@@ -1121,7 +1218,7 @@ POBOX_INT pobox_searchctx_getcands(PoBoxSearchContext *ctx,
 	UCHAR **candidates, UCHAR **patterns, POBOX_INT first, POBOX_INT n)
 {
 	int i;
-	if(ctx == NULL) return 0;
+	if(ctx == NULL || first < 0) return 0;
 	for(i=0;i< n && first+i < ctx->ncands;i++){
 		candidates[i] = ctx->cands[first+i];
 		patterns[i] = ctx->candspat[first+i];
@@ -1140,6 +1237,8 @@ void pobox_context(UCHAR *c, POBOX_INT contextlen)
 void pobox_searchctx_context(PoBoxSearchContext *ctx, UCHAR *c, POBOX_INT contextlen)
 {
 	if(ctx == NULL) return;
+	if(c == NULL || contextlen < 0) contextlen = 0;
+	if(contextlen > MAXWORDLEN - 1) contextlen = MAXWORDLEN - 1;
 	strncpy(ctx->context,c,contextlen);
 	ctx->context[contextlen] = '\0';
 }
@@ -1161,7 +1260,7 @@ void pobox_searchctx_select(PoBoxSearchContext *ctx, POBOX_INT selindex)
 	Dict *dict;
 
 	if(ctx == NULL) return;
-	if(selindex >= ctx->ncands) return;
+	if(selindex < 0 || selindex >= ctx->ncands) return;
 
 	w = ctx->cands[selindex];
 	p = ctx->candspat[selindex];

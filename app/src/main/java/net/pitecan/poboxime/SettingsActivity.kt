@@ -140,6 +140,22 @@ class SettingsActivity : Activity() {
             else ->
                 sb.append("読み込み失敗 — 学習辞書のみで動作しています\n")
         }
+        // Conversion lexicon (sentence conversion and next-word
+        // candidates). Only known while the engine is loaded in
+        // this process, i.e. after the keyboard has been opened.
+        if (PoBoxEngine.isInitialized) {
+            val lexEntries = PoBoxEngine.lexiconEntries()
+            sb.append("変換用辞書: ")
+            when {
+                lexEntries > 0 ->
+                    sb.append(String.format(Locale.US, "%,d", lexEntries))
+                        .append(" 件\n")
+                lexEntries == -2 ->
+                    sb.append("読み込まれていません（簡易変換で動作）\n")
+                else ->
+                    sb.append("読み込み失敗 — 簡易変換で動作しています\n")
+            }
+        }
 
         val agg = PerfStats.aggregates()
         sb.append("\n■ 候補更新の集計\n")

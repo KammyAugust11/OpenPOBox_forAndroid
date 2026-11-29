@@ -100,8 +100,11 @@ private enum class Surface { LETTERS, NUMPAD, SYMBOLS, KAOMOJI}
 * characters of the raw composition it stands for - the whole
 * searched pattern for a whole conversion, a prefix for a
 * first-segment candidate, which commits its word and leaves
-* the rest composing. All three null means a client-generated
-* form variant (英数カナ), committed without learning.
+* the rest composing. [nextIndex] is set for a next-word
+* candidate (PoBoxEngine.nextWords), committed through
+* PoBoxEngine.nextSelect(). All of these null means a
+* client-generated form variant (英数カナ), committed without
+* learning.
 */
 private data class DisplayCandidate(
 val word: String,
@@ -111,7 +114,8 @@ val learnPattern: String? = null,
 val pattern: String? = null,
 val convIndex: Int? = null,
 val convReadings: List<String> = emptyList(),
-val consumedRaw: Int? = null
+val consumedRaw: Int? = null,
+val nextIndex: Int? = null
 )
 
 private val composing = StringBuilder()
@@ -149,6 +153,37 @@ private var activeSplit: CursorSplit? = null
 
 /** True while the strip shows post-commit next-word candidates. */
 private var showingContextCandidates = false
+
+/**
+* True while the current field asks not to be learned from:
+* a password field (any of the password input types), or
+* any field carrying IME_FLAG_NO_PERSONALIZED_LEARNING
+* (browsers set it in private tabs). Nothing chosen there is
+* written to the learning dictionary, and no next-word
+* candidates are offered. Without this, a word picked while
+* typing a password was learned like any other and offered
+* again in every other app.
+*/
+private var privateInput = false
+
+private fun isPrivateField(info: EditorInfo?): Boolean {
+if (info == null) return false
+if (info.imeOptions and
+EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING != 0
+) {
+return true
+}
+val variation = info.inputType and InputType.TYPE_MASK_VARIATION
+return when (info.inputType and InputType.TYPE_MASK_CLASS) {
+InputType.TYPE_CLASS_TEXT ->
+variation == InputType.TYPE_TEXT_VARIATION_PASSWORD ||
+variation == InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD ||
+variation == InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD
+InputType.TYPE_CLASS_NUMBER ->
+variation == InputType.TYPE_NUMBER_VARIATION_PASSWORD
+else -> false
+}
+}
 
 /** Instrumentation (see PerfStats): true until the first
  * candidate refresh after this service instance started, so a
@@ -352,18 +387,33 @@ runCatching { learnDict.createNewFile() }
 // The bundled dictionary (fugodic + postal + modern)
 // ships as an asset; the engine reads dictionaries from
 // real files, so it is extracted to filesDir. The extraction
-// is versioned (see refreshBundledDict): the original
+// is versioned (see refreshBundledAsset): the original
 // copy-if-absent logic froze the dictionary at whatever
 // version the first install carried, and later dictionary
 // improvements shipped in the APK never reached the device.
 // The learning dictionary above is a separate file and is
 // never touched by the refresh.
 val mainDict = File(filesDir, "fugodic-utf8.txt")
-refreshBundledDict(mainDict, prefs)
+refreshBundledAsset(
+MAIN_DICT_ASSET, mainDict, prefs,
+PREF_DICT_ASSET_SIZE, PREF_DICT_ASSET_HASH, PREF_DICT_APK_TIME
+)
+// The conversion lexicon (word and connection costs for
+// sentence conversion and next-word candidates) is
+// extracted the same way; the engine maps the file.
+val lexicon = File(filesDir, LEXICON_ASSET)
+refreshBundledAsset(
+LEXICON_ASSET, lexicon, prefs,
+PREF_LEX_ASSET_SIZE, PREF_LEX_ASSET_HASH, PREF_LEX_APK_TIME
+)
 val loadT1 = System.nanoTime()
 val engineWasInitialized = PoBoxEngine.isInitialized
 if (learnDict.exists()) {
-PoBoxEngine.init(learnDict, if (mainDict.exists()) mainDict else null)
+PoBoxEngine.init(
+learnDict,
+if (mainDict.exists()) mainDict else null,
+if (lexicon.exists()) lexicon else null
+)
 }
 if (!engineWasInitialized && PoBoxEngine.isInitialized) {
 PerfStats.recordLoad(
@@ -375,8 +425,9 @@ PerfStats.recordDictInfo(PoBoxEngine.mainDictEntries())
 }
 
 /**
-* Make sure the extracted bundled dictionary in filesDir
-* matches the asset bundled in this APK. The asset's version
+* Make sure the file extracted from a bundled asset ([target]
+* in filesDir: the bundled dictionary, the conversion
+* lexicon) matches the asset in this APK. The asset's version
 * is identified by a content marker (byte size + FNV-1a hash)
 * recorded in preferences whenever a copy is made.
 *
@@ -392,13 +443,16 @@ PerfStats.recordDictInfo(PoBoxEngine.mainDictEntries())
 * streaming pass and no replacement. The learning dictionary
 * is a different file and is never touched here.
 */
-private fun refreshBundledDict(mainDict: File, prefs: SharedPreferences) {
+private fun refreshBundledAsset(
+asset: String, mainDict: File, prefs: SharedPreferences,
+keySize: String, keyHash: String, keyApkTime: String
+) {
 val apkTime = runCatching {
 packageManager.getPackageInfo(packageName, 0).lastUpdateTime
 }.getOrDefault(-1L)
-val knownSize = prefs.getLong(PREF_DICT_ASSET_SIZE, -1L)
-val knownHash = prefs.getLong(PREF_DICT_ASSET_HASH, 0L)
-val knownApkTime = prefs.getLong(PREF_DICT_APK_TIME, -1L)
+val knownSize = prefs.getLong(keySize, -1L)
+val knownHash = prefs.getLong(keyHash, 0L)
+val knownApkTime = prefs.getLong(keyApkTime, -1L)
 if (mainDict.exists() && knownSize >= 0 && apkTime > 0 &&
 apkTime == knownApkTime && mainDict.length() == knownSize
 ) {
@@ -408,7 +462,7 @@ val tmp = File(filesDir, mainDict.name + ".tmp")
 var size = 0L
 var hash = -3750763034362895579L // FNV-1a 64 offset basis
 val copied = runCatching {
-assets.open(MAIN_DICT_ASSET).use { input ->
+assets.open(asset).use { input ->
 tmp.outputStream().use { output ->
 val buf = ByteArray(64 * 1024)
 while (true) {
@@ -445,9 +499,9 @@ true
 if (!replaced) return
 }
 prefs.edit()
-.putLong(PREF_DICT_ASSET_SIZE, size)
-.putLong(PREF_DICT_ASSET_HASH, hash)
-.putLong(PREF_DICT_APK_TIME, apkTime)
+.putLong(keySize, size)
+.putLong(keyHash, hash)
+.putLong(keyApkTime, apkTime)
 .apply()
 }
 
@@ -672,6 +726,7 @@ expandGrid.addView(row)
 override fun onStartInput(attribute: EditorInfo?, restarting: Boolean) {
 super.onStartInput(attribute, restarting)
 reloadHapticsPref()
+privateInput = isPrivateField(attribute)
 clearComposing()
 PoBoxEngine.clearContext()
 if (::keyboardContainer.isInitialized) showSurface(Surface.LETTERS)
@@ -1752,7 +1807,14 @@ refreshCandidates()
 * variants are committed without learning.
 */
 private fun learnSelection(dc: DisplayCandidate) {
+if (privateInput) {
+// Nothing typed here is learned or remembered, not
+// even as the next-word context (see privateInput).
+PoBoxEngine.clearContext()
+return
+}
 when {
+dc.nextIndex != null -> PoBoxEngine.nextSelect(dc.nextIndex)
 dc.engineIndex!= null -> PoBoxEngine.select(dc.engineIndex)
 dc.convIndex != null ->
 PoBoxEngine.convertSelect(dc.convIndex, dc.convReadings)
@@ -1765,20 +1827,25 @@ else -> PoBoxEngine.setContext(dc.word)
 }
 
 /**
-* Post-commit next-word candidates: an empty-pattern search with
-* the context the JNI layer now holds (the committed word).
-* Context-matching entries lead the list; the rest follows in
-* dictionary order. These are engine candidates of the most
-* recent search, so their indices stay valid for select().
+* Post-commit next-word candidates for the context the JNI
+* layer now holds (the committed word): see
+* PoBoxEngine.nextWords. This used to be an empty-pattern
+* engine search, which returned the learned pairs followed
+* by the head of the dictionary - so the strip showed the
+* same unrelated words after every commit. The list now
+* holds only words that follow from what was committed, and
+* is empty (the strip stays clear) when there are none.
+* Their indices refer to the nextWords() result and stay
+* valid for nextSelect() until the next commit.
 */
 private fun showContextCandidates() {
 // Timed like refreshCandidates (see PerfStats); recorded
 // as a "context" update.
 val perfT0 = System.nanoTime()
-val res = PoBoxEngine.searchWithPatterns("", prefixMode = true)
+val res = if (privateInput) emptyList() else PoBoxEngine.nextWords()
 val perfSearchMs = (System.nanoTime() - perfT0) / 1_000_000.0
-candidates = res.mapIndexed { i, (w, p) ->
-DisplayCandidate(w, engineIndex = i, pattern = p)
+candidates = res.mapIndexed { i, w ->
+DisplayCandidate(w, nextIndex = i)
 }
 showingContextCandidates = true
 renderCandidates()
@@ -2693,13 +2760,17 @@ const val PREF_DIRECT_MODE = "direct_mode"
 const val PREF_ASSIST_MODE = "assist_mode"
 const val PREF_ENGLISH_MODE = "english_mode"
 const val PREF_HAPTICS = "haptics"
-// Bundled-dictionary version marker (see refreshBundledDict):
+// Bundled-dictionary version marker (see refreshBundledAsset):
 // the extracted asset's byte size + FNV-1a hash, and the APK
 // update time at which the marker was last verified.
 const val PREF_DICT_ASSET_SIZE = "bundled_dict_asset_size"
 const val PREF_DICT_ASSET_HASH = "bundled_dict_asset_hash"
 const val PREF_DICT_APK_TIME = "bundled_dict_apk_time"
 const val MAIN_DICT_ASSET = "fugodic-utf8.txt"
+const val LEXICON_ASSET = "pblex.bin"
+const val PREF_LEX_ASSET_SIZE = "lexicon_asset_size"
+const val PREF_LEX_ASSET_HASH = "lexicon_asset_hash"
+const val PREF_LEX_APK_TIME = "lexicon_apk_time"
 
 /** Full-width katakana -> half-width (dakuten forms become 2 chars). */
 val HALFWIDTH_KATAKANA: Map<Char, String> = mapOf(

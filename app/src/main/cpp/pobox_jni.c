@@ -54,6 +54,19 @@ static int initialized = 0;
  * supplied / not initialised. */
 static int main_dict_entries = -2;
 
+/* Entry count of the conversion lexicon (assets/pblex.bin, see
+ * engine/pblex.h): >= 0 = loaded, -1 = load attempted but failed
+ * (conversion runs on the simple model), -2 = none supplied. */
+static int lexicon_entries = -2;
+
+/* The engine keeps its dictionaries in static storage for the
+ * life of the process and has no way to unload them, so they are
+ * loaded once.  A second nativeInit (the IME service restarted
+ * inside a live process) used to run pobox_init() again, which
+ * rewrote the learning dictionary in place - not through the
+ * temporary file - and leaked the romaji table. */
+static int engine_loaded = 0;
+
 /*
  * Context for next-word prediction (the engine's pobox_context).
  * Mirrors pbserver.c: the context is the last committed word; it
@@ -67,6 +80,63 @@ static int main_dict_entries = -2;
 #define CONTEXT_MAX 199
 static unsigned char contextbuf[CONTEXT_MAX + 1];
 static int contextlen = 0;
+
+/*
+ * Two more facts about what was just committed, for the sentence
+ * converter and the next-word candidates (engine/pbconv.c):
+ * the class id of the last committed word in the conversion
+ * lexicon (-1 = unknown), and the text committed since the
+ * context was last reset, whose end is matched against set
+ * phrases ("arigatou" -> "gozaimasu").  Both follow contextbuf.
+ */
+#define COMMITTED_MAX 255
+static int context_rid = -1;
+static unsigned char committedbuf[COMMITTED_MAX + 1];
+
+/* Copy at most cap bytes of src without cutting a UTF-8
+ * character in half (a cut one would leave an invalid sequence
+ * at the end of the context). */
+static void copy_utf8(unsigned char *dst, const unsigned char *src, size_t cap) {
+    size_t len = strlen((const char *)src);
+    if (len > cap) {
+        len = cap;
+        while (len > 0 && (src[len] & 0xC0) == 0x80) len--;
+    }
+    memcpy(dst, src, len);
+    dst[len] = '\0';
+}
+
+static void set_context(const unsigned char *word, int rid) {
+    copy_utf8(contextbuf, word, CONTEXT_MAX);
+    contextlen = (int)strlen((char *)contextbuf);
+    context_rid = rid;
+}
+
+static void clear_context(void) {
+    contextbuf[0] = '\0';
+    contextlen = 0;
+    context_rid = -1;
+    committedbuf[0] = '\0';
+}
+
+/* Append to the committed text, keeping its end when it is full. */
+static void committed_append(const unsigned char *text) {
+    size_t have = strlen((char *)committedbuf);
+    size_t add = strlen((const char *)text);
+    if (add >= COMMITTED_MAX) {
+        const unsigned char *tail = text + add - COMMITTED_MAX;
+        while ((*tail & 0xC0) == 0x80) tail++;
+        strcpy((char *)committedbuf, (const char *)tail);
+        return;
+    }
+    if (have + add > COMMITTED_MAX) {
+        size_t drop = have + add - COMMITTED_MAX;
+        while (drop < have && (committedbuf[drop] & 0xC0) == 0x80) drop++;
+        memmove(committedbuf, committedbuf + drop, have - drop + 1);
+        have -= drop;
+    }
+    memcpy(committedbuf + have, text, add + 1);
+}
 
 /*
  * Saving the learning dictionary.
@@ -87,6 +157,7 @@ static int contextlen = 0;
 static int learn_saved_generation = -1;
 
 static int save_learning(void) {
+    if (!engine_loaded) return -1;
     int gen = pobox_internal_generation(0);
     if (gen == learn_saved_generation) return 0;
     char *real = learndic.name;
@@ -127,7 +198,15 @@ static jbyteArray to_bytes(JNIEnv *env, const unsigned char *s) {
 JNIEXPORT jboolean JNICALL
 Java_net_pitecan_poboxime_PoBoxEngine_nativeInit(JNIEnv *env, jobject thiz,
                                                  jstring learnDictPath,
-                                                 jstring mainDictPath) {
+                                                 jstring mainDictPath,
+                                                 jstring lexiconPath) {
+    if (engine_loaded) {
+        /* Already loaded in this process (see engine_loaded). */
+        clear_context();
+        initialized = 1;
+        return JNI_TRUE;
+    }
+    if (!learnDictPath) return JNI_FALSE;
     const char *path = (*env)->GetStringUTFChars(env, learnDictPath, NULL);
     if (!path) return JNI_FALSE;
     memset(&learndic, 0, sizeof(learndic));
@@ -136,12 +215,17 @@ Java_net_pitecan_poboxime_PoBoxEngine_nativeInit(JNIEnv *env, jobject thiz,
     learndic.type = POBOXDICT_TEXT;
     learndic.readonly = 0;
     (*env)->ReleaseStringUTFChars(env, learnDictPath, path);
+    if (!learndic.name) return JNI_FALSE;
 
     if (pobox_init() < 0) return JNI_FALSE;
     /* The learning dictionary MUST stay dictionaries[0]:
      * pobox_searchctx_select() learns into the first STANDARD
      * dictionary. */
-    if (pobox_usedict(&learndic) < 0) return JNI_FALSE;
+    if (pobox_usedict(&learndic) < 0) {
+        free(learndic.name);
+        learndic.name = NULL;
+        return JNI_FALSE;
+    }
 
     /* The bundled dictionary (fugodic + postal + modern) is
      * registered second, read-only. A load failure here is not
@@ -159,11 +243,22 @@ Java_net_pitecan_poboxime_PoBoxEngine_nativeInit(JNIEnv *env, jobject thiz,
             maindic.type = POBOXDICT_TEXT;
             maindic.readonly = 1;
             (*env)->ReleaseStringUTFChars(env, mainDictPath, mpath);
-            if (pobox_usedict(&maindic) < 0) {
+            if (!maindic.name || pobox_usedict(&maindic) < 0) {
                 main_dict_entries = -1;
             } else {
                 main_dict_entries = (int)pobox_entries(&maindic);
             }
+        }
+    }
+    /* The conversion lexicon.  Not fatal either: without it the
+     * sentence converter falls back to its simple model. */
+    lexicon_entries = -2;
+    if (lexiconPath) {
+        const char *lpath = (*env)->GetStringUTFChars(env, lexiconPath, NULL);
+        if (lpath) {
+            lexicon_entries = pbconv_open_lexicon(lpath) == 0
+                ? pbconv_lexicon_entries() : -1;
+            (*env)->ReleaseStringUTFChars(env, lexiconPath, lpath);
         }
     }
     /* Build the sentence converter's kana index over the
@@ -171,8 +266,8 @@ Java_net_pitecan_poboxime_PoBoxEngine_nativeInit(JNIEnv *env, jobject thiz,
     pbconv_prepare();
     /* What is in memory now is what is on disk. */
     learn_saved_generation = pobox_internal_generation(0);
-    contextbuf[0] = '\0';
-    contextlen = 0;
+    clear_context();
+    engine_loaded = 1;
     initialized = 1;
     return JNI_TRUE;
 }
@@ -181,7 +276,7 @@ JNIEXPORT jobjectArray JNICALL
 Java_net_pitecan_poboxime_PoBoxEngine_nativeSearch(JNIEnv *env, jobject thiz,
                                                    jbyteArray pattern,
                                                    jboolean prefixMode) {
-    if (!initialized) return NULL;
+    if (!initialized || !pattern) return NULL;
     unsigned char *pat = dup_bytes(env, pattern);
     if (!pat) return NULL;
 
@@ -203,7 +298,9 @@ Java_net_pitecan_poboxime_PoBoxEngine_nativeSearch(JNIEnv *env, jobject thiz,
      * The patterns let the UI compute partial candidates and
      * next-key possibilities (assist keyboards). */
     jclass byteArrayClass = (*env)->FindClass(env, "[B");
+    if (!byteArrayClass) return NULL;
     jobjectArray result = (*env)->NewObjectArray(env, 2 * n, byteArrayClass, NULL);
+    if (!result) return NULL;
     for (int i = 0; i < n; i++) {
         jbyteArray w = to_bytes(env, cands[i] ? cands[i] : (unsigned char *)"");
         (*env)->SetObjectArrayElement(env, result, 2 * i, w);
@@ -219,48 +316,49 @@ JNIEXPORT void JNICALL
 Java_net_pitecan_poboxime_PoBoxEngine_nativeSelect(JNIEnv *env, jobject thiz,
                                                    jint index) {
     if (!initialized) return;
-    /* Capture the selected word (raw bytes) before selecting:
-     * pobox_select() learns (current context -> word); afterwards
-     * the word becomes the context for the next search. */
+    /* Capture the selected word and its reading (raw bytes)
+     * before selecting: pobox_select() learns (current context ->
+     * word); afterwards the word becomes the context for the next
+     * search. */
     unsigned char *cands[MAXCANDS];
     unsigned char *candpats[MAXCANDS];
     int n = pobox_getcands(cands, candpats, 0, MAXCANDS);
-    unsigned char sel[CONTEXT_MAX + 1];
-    int have = 0;
-    if (index >= 0 && index < n && cands[index]) {
-        strncpy((char *)sel, (char *)cands[index], CONTEXT_MAX);
-        sel[CONTEXT_MAX] = '\0';
-        have = 1;
-    }
+    if (index < 0 || index >= n || !cands[index]) return;
+    unsigned char *sel = (unsigned char *)strdup((char *)cands[index]);
+    unsigned char *pat = candpats[index]
+        ? (unsigned char *)strdup((char *)candpats[index]) : NULL;
     pobox_select(index);
-    if (have) {
-        strcpy((char *)contextbuf, (char *)sel);
-        contextlen = (int)strlen((char *)contextbuf);
+    if (sel) {
+        set_context(sel, pbconv_word_rid(sel, pat));
+        committed_append(sel);
     }
+    free(sel);
+    free(pat);
 }
 
 JNIEXPORT void JNICALL
 Java_net_pitecan_poboxime_PoBoxEngine_nativeSetContext(JNIEnv *env, jobject thiz,
                                                        jbyteArray word) {
+    if (!word) return;
     unsigned char *w = dup_bytes(env, word);
     if (!w) return;
-    strncpy((char *)contextbuf, (char *)w, CONTEXT_MAX);
-    contextbuf[CONTEXT_MAX] = '\0';
-    contextlen = (int)strlen((char *)contextbuf);
+    /* Text that did not come from a candidate: its class is known
+     * only when it is a kana word the lexicon lists. */
+    set_context(w, initialized ? pbconv_word_rid(w, NULL) : -1);
+    committed_append(w);
     free(w);
 }
 
 JNIEXPORT void JNICALL
 Java_net_pitecan_poboxime_PoBoxEngine_nativeClearContext(JNIEnv *env, jobject thiz) {
-    contextbuf[0] = '\0';
-    contextlen = 0;
+    clear_context();
 }
 
 JNIEXPORT void JNICALL
 Java_net_pitecan_poboxime_PoBoxEngine_nativeRegister(JNIEnv *env, jobject thiz,
                                                      jbyteArray word,
                                                      jbyteArray pattern) {
-    if (!initialized) return;
+    if (!initialized || !word || !pattern) return;
     unsigned char *w = dup_bytes(env, word);
     unsigned char *p = dup_bytes(env, pattern);
     if (w && p) pobox_regword(&learndic, w, p, (unsigned char *)"");
@@ -285,6 +383,7 @@ Java_net_pitecan_poboxime_PoBoxEngine_nativeRegister(JNIEnv *env, jobject thiz,
 JNIEXPORT jbyteArray JNICALL
 Java_net_pitecan_poboxime_PoBoxEngine_nativeRoma2Kana(JNIEnv *env, jobject thiz,
                                                       jbyteArray romaji) {
+    if (!romaji) return NULL;
     unsigned char *roma = dup_bytes(env, romaji);
     if (!roma) return NULL;
     jsize len = (*env)->GetArrayLength(env, romaji);
@@ -323,14 +422,15 @@ Java_net_pitecan_poboxime_PoBoxEngine_nativeRoma2Kana(JNIEnv *env, jobject thiz,
 JNIEXPORT jobjectArray JNICALL
 Java_net_pitecan_poboxime_PoBoxEngine_nativeConvert(JNIEnv *env, jobject thiz,
                                                     jbyteArray pattern) {
-    if (!initialized) return NULL;
+    if (!initialized || !pattern) return NULL;
     unsigned char *pat = dup_bytes(env, pattern);
     if (!pat) return NULL;
-    int n = pbconv_convert(pat, contextbuf);
+    int n = pbconv_convert(pat, contextbuf, context_rid);
     free(pat);
     if (n < 0) n = 0;
 
     jclass byteArrayClass = (*env)->FindClass(env, "[B");
+    if (!byteArrayClass) return NULL;
     jobjectArray result = (*env)->NewObjectArray(env, 1 + 4 * n, byteArrayClass, NULL);
     if (!result) return NULL;
     jbyteArray lead = to_bytes(env, (const unsigned char *)(pbconv_leads() ? "1" : "0"));
@@ -392,6 +492,7 @@ Java_net_pitecan_poboxime_PoBoxEngine_nativeConvertSelect(JNIEnv *env, jobject t
                                                           jint index) {
     if (!initialized) return;
     int nseg = pbconv_cand_nsegs(index);
+    if (nseg <= 0) return;
     for (int s = 0; s < nseg; s++) {
         const unsigned char *w = pbconv_seg_word(index, s);
         const unsigned char *r = pbconv_seg_reading(index, s);
@@ -403,10 +504,67 @@ Java_net_pitecan_poboxime_PoBoxEngine_nativeConvertSelect(JNIEnv *env, jobject t
         strcpy((char *)ctx, (char *)contextbuf);
         if (pbconv_seg_learnable(index, s) && *r)
             pobox_regword(&learndic, (unsigned char *)w, (unsigned char *)r, ctx);
-        strncpy((char *)contextbuf, (const char *)w, CONTEXT_MAX);
-        contextbuf[CONTEXT_MAX] = '\0';
-        contextlen = (int)strlen((char *)contextbuf);
+        set_context(w, -1);
     }
+    /* The class of the candidate's last word is what the next
+     * reading (or the next-word candidates) connects from. */
+    context_rid = pbconv_cand_rid(index);
+    committed_append(pbconv_cand_word(index));
+}
+
+/*
+ * Next-word candidates for the strip right after a commit
+ * (engine/pbconv.c, "Next-word candidates"): words chosen after
+ * the committed word before, set continuations of the committed
+ * text, and the particles/endings likely to follow a word of
+ * its class.  Returns the words (UTF-8); empty when there is
+ * nothing worth offering.
+ */
+JNIEXPORT jobjectArray JNICALL
+Java_net_pitecan_poboxime_PoBoxEngine_nativeNextWords(JNIEnv *env, jobject thiz) {
+    if (!initialized) return NULL;
+    int n = pbconv_next(contextbuf, committedbuf, context_rid);
+    if (n < 0) n = 0;
+    jclass byteArrayClass = (*env)->FindClass(env, "[B");
+    if (!byteArrayClass) return NULL;
+    jobjectArray result = (*env)->NewObjectArray(env, n, byteArrayClass, NULL);
+    if (!result) return NULL;
+    for (int i = 0; i < n; i++) {
+        jbyteArray a = to_bytes(env, pbconv_next_word(i));
+        (*env)->SetObjectArrayElement(env, result, i, a);
+        (*env)->DeleteLocalRef(env, a);
+    }
+    return result;
+}
+
+/*
+ * Candidate index of the most recent nativeNextWords was
+ * committed.  A learned pair is learned again (so it stays at
+ * the front); the word then becomes the context, exactly as
+ * after any other commit.  With learn == false nothing is
+ * written to the learning dictionary.
+ */
+JNIEXPORT void JNICALL
+Java_net_pitecan_poboxime_PoBoxEngine_nativeNextSelect(JNIEnv *env, jobject thiz,
+                                                       jint index, jboolean learn) {
+    if (!initialized) return;
+    const unsigned char *w0 = pbconv_next_word(index);
+    if (!*w0) return;
+    /* Copies: the list is rebuilt by the next pbconv_next(). */
+    unsigned char *w = (unsigned char *)strdup((const char *)w0);
+    unsigned char *r = (unsigned char *)strdup((const char *)pbconv_next_reading(index));
+    int rid = pbconv_next_rid(index);
+    if (w && r) {
+        if (learn && *r) {
+            unsigned char ctx[CONTEXT_MAX + 1];
+            strcpy((char *)ctx, (char *)contextbuf);
+            pobox_regword(&learndic, w, r, ctx);
+        }
+        set_context(w, rid);
+        committed_append(w);
+    }
+    free(w);
+    free(r);
 }
 
 /* Write the learning dictionary to disk if it changed since the
@@ -424,11 +582,21 @@ Java_net_pitecan_poboxime_PoBoxEngine_nativeMainDictEntries(JNIEnv *env, jobject
     return (jint)main_dict_entries;
 }
 
+/* The conversion lexicon's entry count, recorded by nativeInit
+ * (see lexicon_entries for the value encoding). */
+JNIEXPORT jint JNICALL
+Java_net_pitecan_poboxime_PoBoxEngine_nativeLexiconEntries(JNIEnv *env, jobject thiz) {
+    return (jint)lexicon_entries;
+}
+
+/* The dictionaries stay loaded (see engine_loaded): closing only
+ * saves what was learned and stops serving calls until the next
+ * nativeInit. */
 JNIEXPORT void JNICALL
 Java_net_pitecan_poboxime_PoBoxEngine_nativeClose(JNIEnv *env, jobject thiz) {
     if (!initialized) return;
     save_learning();
     pobox_finish();
+    clear_context();
     initialized = 0;
-    main_dict_entries = -2;
 }
