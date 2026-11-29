@@ -214,7 +214,16 @@ static void unit_set(Unit *u, const char *k, int kana, int roff, int rlen)
 
 // Convert roma[0..len) (already lower-case, NUL-terminated at
 // len) to syllables.  Returns the syllable count, -1 on overflow.
-static int rk_track(const UC *r, int len, Unit *u, int maxu)
+// With alt=0 this is THE romaji rule of the app (the same as
+// Roma2Kana() in romakana_he.c and as pbconv_roma2kana_utf8()
+// shows): "nn" is always a syllabic n and a vowel after it
+// stands alone.  alt=1 selects the traditional reading of "nn"
+// before a vowel or y (the second n starts a na-row syllable);
+// it exists only so pbconv_convert() can also offer the words
+// that reading names (konna, konnyaku), whose dictionary
+// readings keep the "nn" spelling.  The display conversion and
+// the dictionary index never use alt=1.
+static int rk_track_mode(const UC *r, int len, Unit *u, int maxu, int alt)
 {
 	static const char *cons_n = "bcdfghjklmnpqrstvwxz";
 	static const char *cons_y = "bcdfghjklmpqrstvwxyz";
@@ -234,10 +243,17 @@ static int rk_track(const UC *r, int len, Unit *u, int maxu)
 		}
 		c1 = r[i+1];
 		c2 = c1 ? r[i+2] : 0;
-		if(c == 'n' && c1 == 'n' && (c2 == 0 || in_set(cons_n, c2))){
+		if(alt && c == 'n' && c1 == 'n' && (c2 == 0 || in_set(cons_n, c2))){
 			unit_set(&u[n++], HIRA_N, 1, i, 2); i += 2;
 		}
-		else if(c == 'n' && c1 == 'n' && c2 == 'i' && r[i+3] == 0){
+		else if(alt && c == 'n' && c1 == 'n' && c2 == 'i' && r[i+3] == 0){
+			unit_set(&u[n++], HIRA_N, 1, i, 2); i += 2;
+		}
+		else if(!alt && c == 'n' && c1 == 'n'){
+			// "nn" is always a syllabic n, both n's
+			// consumed, whatever follows: a vowel after
+			// it stands alone (itibannue -> ichiban'ue).
+			// Same rule as Roma2Kana() in romakana_he.c.
 			unit_set(&u[n++], HIRA_N, 1, i, 2); i += 2;
 		}
 		else if(c == 'n' && in_set(cons_n, c1)){
@@ -259,6 +275,11 @@ static int rk_track(const UC *r, int len, Unit *u, int maxu)
 		}
 	}
 	return n;
+}
+
+static int rk_track(const UC *r, int len, Unit *u, int maxu)
+{
+	return rk_track_mode(r, len, u, maxu, 0);
 }
 
 static void lower_copy(UC *dst, const UC *src, int len)
@@ -1551,7 +1572,9 @@ static int pathref_cmp(const void *a, const void *b)
 	return ((const PathRef*)a)->k - ((const PathRef*)b)->k;
 }
 
-int pbconv_convert(const UC *roma, const UC *context, int context_rid)
+// One conversion pass over the reading already parsed into
+// units[] (romabuf/romalen hold its romaji).  Fills cands[].
+static int convert_run(const UC *context, int context_rid)
 {
 	static int startfirst[MAXUNITS + 2];
 	static int endhead[MAXUNITS + 2];
@@ -1562,15 +1585,6 @@ int pbconv_convert(const UC *roma, const UC *context, int context_rid)
 
 	cands_clear();
 	nodes_clear();
-	if(roma == NULL) return 0;
-	romalen = strlen((char*)roma);
-	if(romalen == 0 || romalen > PBCONV_MAXROMA) return 0;
-	index_refresh();
-	if(!rk_ready) return 0;
-	bi_init();
-	lower_copy(romabuf, roma, romalen);
-	nunits = rk_track(romabuf, romalen, units, MAXUNITS);
-	if(nunits <= 0) return 0;
 	bos_context = context ? context : (const UC*)"";
 	bos_clen = strlen((char*)bos_context);
 
@@ -1696,6 +1710,89 @@ int pbconv_convert(const UC *roma, const UC *context, int context_rid)
 			added++;
 		}
 		free(refs);
+	}
+	return ncands;
+}
+
+// Whether the romaji holds an "nn" the traditional reading
+// would take differently (an "nn" followed by a vowel or y).
+static int nn_ambiguous(const UC *r, int len)
+{
+	int i;
+	for(i=0;i+1<len;i++){
+		if(r[i] == 'n' && r[i+1] == 'n' && i+2 < len &&
+		   strchr("aiueoy", r[i+2]) != NULL)
+			return 1;
+	}
+	return 0;
+}
+
+static int same_kana(const Unit *a, int na, const Unit *b, int nb)
+{
+	int i;
+	if(na != nb) return 0;
+	for(i=0;i<na;i++)
+		if(a[i].klen != b[i].klen ||
+		   memcmp(a[i].k, b[i].k, a[i].klen) != 0) return 0;
+	return 1;
+}
+
+int pbconv_convert(const UC *roma, const UC *context, int context_rid)
+{
+	static Unit altunits[MAXUNITS];
+	Cand saved[MAXWHOLE];
+	int nsaved = 0, altn = -1, i;
+
+	cands_clear();
+	nodes_clear();
+	if(roma == NULL) return 0;
+	romalen = strlen((char*)roma);
+	if(romalen == 0 || romalen > PBCONV_MAXROMA) return 0;
+	index_refresh();
+	if(!rk_ready) return 0;
+	bi_init();
+	lower_copy(romabuf, roma, romalen);
+	nunits = rk_track(romabuf, romalen, units, MAXUNITS);
+	if(nunits <= 0) return 0;
+
+	// The unified "nn" rule cannot name the words whose
+	// readings are spelled with a na-row syllable after "nn"
+	// (konna, konnyaku): as typed, their kana differs from
+	// the reading the dictionaries carry.  When the romaji
+	// is ambiguous that way, also convert the traditional
+	// parse and keep the whole conversions the main parse
+	// did not find, so those words stay reachable from the
+	// candidate side.  The main (unified) parse keeps its
+	// own candidates and its conv_leads verdict.
+	if(nn_ambiguous(romabuf, romalen)){
+		altn = rk_track_mode(romabuf, romalen, altunits, MAXUNITS, 1);
+		if(altn > 0 && same_kana(units, nunits, altunits, altn))
+			altn = -1;
+	}
+	if(altn > 0){
+		memcpy(units, altunits, sizeof(Unit) * altn);
+		nunits = altn;
+		convert_run(context, context_rid);
+		for(i=0;i<ncands && nsaved<MAXWHOLE;i++){
+			if(cands[i].kind != PBCONV_WHOLE) continue;
+			saved[nsaved++] = cands[i];
+			cands[i].word = NULL;
+			cands[i].seg = NULL;
+			cands[i].nseg = 0;
+		}
+		nunits = rk_track(romabuf, romalen, units, MAXUNITS);
+		if(nunits <= 0){
+			for(i=0;i<nsaved;i++) cand_drop(&saved[i]);
+			return 0;
+		}
+	}
+	convert_run(context, context_rid);
+	for(i=0;i<nsaved;i++){
+		if(ncands < MAXCANDS &&
+		   !cand_exists(saved[i].word, saved[i].consumed))
+			cands[ncands++] = saved[i];
+		else
+			cand_drop(&saved[i]);
 	}
 	return ncands;
 }
