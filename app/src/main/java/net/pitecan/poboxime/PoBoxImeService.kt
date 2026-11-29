@@ -264,6 +264,26 @@ hapticsEnabled = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
 */
 private var longPressMap: Map<Char, String> = DEFAULT_LONG_PRESS
 
+/**
+* How long a key must be held before its long-press fires.
+* One shared timer drives every long-press (the letter-key
+* assignments, the 123 key's symbol surface, the symbol
+* keys), so this single value applies to all of them.
+* Customisable in the settings screen; the default is the
+* historical LONG_PRESS_DELAY_MS.
+*/
+private var longPressDelayMs: Long = LONG_PRESS_DELAY_MS
+
+/** Reads the long-press duration: a stored value from the
+* settings choices wins, anything else falls back to the
+* default. */
+private fun loadLongPressDelayPref(): Long {
+val stored = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+.getInt(PREF_LONGPRESS_DELAY_MS, LONG_PRESS_DELAY_MS.toInt())
+return if (stored in LONG_PRESS_DELAY_CHOICES_MS) stored.toLong()
+else LONG_PRESS_DELAY_MS
+}
+
 /** Reads the long-press assignments: a stored value wins
 * (an empty stored value disables the key), an unset key
 * falls back to the Gboard-style default. */
@@ -388,6 +408,7 @@ super.onCreate()
 applyPalette()
 reloadHapticsPref()
 longPressMap = loadLongPressPrefs()
+longPressDelayMs = loadLongPressDelayPref()
 PerfStats.attach(getSharedPreferences(PREFS_NAME, MODE_PRIVATE))
 val prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
 directMode = prefs.getBoolean(PREF_DIRECT_MODE, false)
@@ -764,6 +785,7 @@ override fun onStartInput(attribute: EditorInfo?, restarting: Boolean) {
 super.onStartInput(attribute, restarting)
 reloadHapticsPref()
 reloadLongPressPrefs()
+longPressDelayMs = loadLongPressDelayPref()
 privateInput = isPrivateField(attribute)
 clearComposing()
 PoBoxEngine.clearContext()
@@ -2653,7 +2675,7 @@ private var flickArmed = false
 private var repeatFired = false
 private var longPressFired = false
 
-// Long-press: fires once after LONG_PRESS_DELAY_MS held, and
+// Long-press: fires once after longPressDelayMs held, and
 // consumes the touch (the tap action does not run on release).
 private val longPressTick = object: Runnable {
 override fun run() {
@@ -2681,7 +2703,7 @@ action()
 private fun startLongPress() {
 if (longPressAction == null) return
 repeatHandler.removeCallbacks(longPressTick)
-repeatHandler.postDelayed(longPressTick, LONG_PRESS_DELAY_MS)
+repeatHandler.postDelayed(longPressTick, longPressDelayMs)
 }
 
 private fun stopLongPress() {
@@ -2858,6 +2880,11 @@ const val PREF_HAPTICS = "haptics"
 // assigned character; a stored empty string disables the
 // key, an absent key falls back to DEFAULT_LONG_PRESS.
 const val PREF_LONGPRESS_PREFIX = "longpress_"
+// Long-press duration (see longPressDelayMs): the stored
+// value is one of LONG_PRESS_DELAY_CHOICES_MS; an absent
+// or out-of-list value falls back to LONG_PRESS_DELAY_MS.
+const val PREF_LONGPRESS_DELAY_MS = "longpress_delay_ms"
+val LONG_PRESS_DELAY_CHOICES_MS = listOf(300, 400, 500, 650, 800)
 
 /**
 * Default long-press assignments: the Gboard long-press
