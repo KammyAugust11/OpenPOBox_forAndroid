@@ -12,6 +12,11 @@
 #include "romakana.h"
 #include "poboxlib.h"
 
+#ifndef POBOX_NO_PARALLEL
+#include <pthread.h>
+#define POBOX_PARALLEL 1
+#endif
+
 /*
 ////////////////////////////////////////////////////////////////////////////////////////////
 #include <sys/time.h>
@@ -559,6 +564,205 @@ consonant(int c)
 //
 // 単語検索
 //
+/////////////////////////////////////////////////////////////////
+//
+//	Parallel dictionary scan (parallel-search branch, Phase 2).
+//
+//	A scan segment is one pass over a dictionary's entries with
+//	one fixed asearch pattern.  Sequentially, matches are fed to
+//	addcand_ctx() in entry order until MAXCANDS is reached.  In
+//	parallel, each worker collects the matching entry indices of
+//	its own entry range with a private AsearchState, and the
+//	caller replays them to addcand_ctx() in dictionary order.
+//	Either way the resulting candidate list is identical:
+//	dictionary order (= priority) and the "first MAXCANDS
+//	candidates win" rule are preserved.  Only the search is
+//	parallelised; registration and learning stay serial.
+//
+/////////////////////////////////////////////////////////////////
+
+#define SEG_WORD	0	// entries without context, match on pat (or word)
+#define SEG_CONTEXT	1	// entries with context + context suffix match
+#define SEG_ALL		2	// all entries, match on pat only
+#define SEG_OKURIGANA	3	// okurigana predicate (no asearch)
+
+#define MAXSCANTHREADS 64
+
+typedef struct {
+	Dict *dict;
+	int segkind;
+	AsearchState astate;
+	int kanjipat;
+	const UCHAR *context;
+	int clen;
+	UCHAR *pat;		// query pattern (SEG_OKURIGANA only)
+	int start, end;
+	int *hits;
+	int nhits;
+} ScanJob;
+
+static int
+okurigana_matches(UCHAR *pat, DicEntry *e, int kanjipat)
+{
+	UCHAR *s = e->pat;
+	int len = strlen(s);
+	if(len == 0) return 0;	/* the original read s[-1] here */
+	return strncmp(pat,s,len)==0 &&
+		consonant(s[len-1]) &&
+		(!kanjipat) &&
+		(e->word[0] & 0x80);
+}
+
+static int
+entry_matches(ScanJob *job, DicEntry *e)
+{
+	switch(job->segkind){
+	case SEG_CONTEXT: {
+		int plen;
+		if(e->context == NULL) return 0;
+		plen = strlen(e->context);
+		if(plen > job->clen) return 0;
+		if(strcmp(job->context + job->clen - plen, e->context) != 0) return 0;
+		return asearch_match_st(&job->astate,
+			job->kanjipat ? e->word : e->pat);
+	}
+	case SEG_ALL:
+		return asearch_match_st(&job->astate, e->pat);
+	case SEG_OKURIGANA:
+		return okurigana_matches(job->pat, e, job->kanjipat);
+	default:	// SEG_WORD
+		if(e->context) return 0;
+		return asearch_match_st(&job->astate,
+			job->kanjipat ? e->word : e->pat);
+	}
+}
+
+#ifdef POBOX_PARALLEL
+static void *
+scan_worker(void *arg)
+{
+	ScanJob *job = (ScanJob*)arg;
+	int i;
+	job->nhits = 0;
+	for(i=job->start;i<job->end;i++){
+		if(entry_matches(job, &(job->dict->entry[i])))
+			job->hits[job->nhits++] = i;
+	}
+	return NULL;
+}
+
+// Split tmpl's entry range across nthreads workers and run them.
+// On return, jobs[0..n-1] hold per-range hit lists (caller frees
+// each jobs[t].hits).  Returns the effective worker count.
+static int
+parallel_collect(ScanJob *tmpl, int nthreads, ScanJob *jobs)
+{
+	pthread_t th[MAXSCANTHREADS];
+	int started[MAXSCANTHREADS];
+	int t, n = tmpl->dict->nentries;
+	if(nthreads > MAXSCANTHREADS) nthreads = MAXSCANTHREADS;
+	for(t=0;t<nthreads;t++){
+		int len;
+		jobs[t] = *tmpl;
+		jobs[t].start = (int)((long)n * t / nthreads);
+		jobs[t].end = (int)((long)n * (t+1) / nthreads);
+		len = jobs[t].end - jobs[t].start;
+		jobs[t].hits = (int*)malloc(sizeof(int) * (len > 0 ? len : 1));
+		jobs[t].nhits = 0;
+		started[t] = 0;
+		if(jobs[t].hits == NULL){ jobs[t].end = jobs[t].start; continue; }
+		if(pthread_create(&th[t],NULL,scan_worker,&jobs[t]) == 0)
+			started[t] = 1;
+		else
+			scan_worker(&jobs[t]);	// fall back to inline work
+	}
+	for(t=0;t<nthreads;t++)
+		if(started[t]) pthread_join(th[t],NULL);
+	return nthreads;
+}
+#endif
+
+// Run one asearch scan segment over dict.  With nthreads <= 1 (or
+// a small dictionary) this is the original sequential loop, which
+// stops as soon as MAXCANDS candidates are collected.
+static void
+scan_segment(PoBoxSearchContext *ctx, Dict *dict, UCHAR *searchpat,
+	int mismatch, int segkind, int kanjipat, int nthreads)
+{
+	int i;
+	ScanJob job;
+	asearch_makepat_st(&ctx->asearch,searchpat,mismatch);
+	job.dict = dict; job.segkind = segkind; job.astate = ctx->asearch;
+	job.kanjipat = kanjipat;
+	job.context = ctx->context; job.clen = strlen(ctx->context);
+	job.pat = NULL;
+	if(nthreads <= 1 || dict->nentries < 8192){
+		for(i=0;i< dict->nentries;i++){
+			if(segkind != SEG_ALL && ctx->ncands >= MAXCANDS) break;
+			if(entry_matches(&job,&(dict->entry[i])))
+				addcand_ctx(ctx,&(dict->entry[i]));
+		}
+		return;
+	}
+#ifdef POBOX_PARALLEL
+	{
+		ScanJob jobs[MAXSCANTHREADS];
+		int t, nworkers;
+		nworkers = parallel_collect(&job,nthreads,jobs);
+		for(t=0;t<nworkers;t++){
+			for(i=0;i<jobs[t].nhits && ctx->ncands < MAXCANDS;i++)
+				addcand_ctx(ctx,&(dict->entry[jobs[t].hits[i]]));
+			free(jobs[t].hits);
+		}
+	}
+#endif
+}
+
+static void
+okurigana_add(PoBoxSearchContext *ctx, Dict *dict, int idx, UCHAR *pat, UCHAR *kana)
+{
+	DicEntry *e = &(dict->entry[idx]);
+	UCHAR wordbuf[100];
+	DicEntry de;
+	strcpy(wordbuf,e->word);
+	Roma2Kana(pat + strlen(e->pat) - 1, kana, rktable);
+	strcat(wordbuf,kana);
+	de.word = wordbuf;
+	de.pat = pat;
+	de.context = NULL;
+	addcand_ctx(ctx,&de);
+}
+
+// The okurigana scan segment (no asearch; see search_impl).
+static void
+okurigana_segment(PoBoxSearchContext *ctx, Dict *dict, UCHAR *pat,
+	int kanjipat, UCHAR *kana, int nthreads)
+{
+	int i;
+	if(nthreads <= 1 || dict->nentries < 8192){
+		for(i=0;i< dict->nentries;i++){
+			if(okurigana_matches(pat,&(dict->entry[i]),kanjipat))
+				okurigana_add(ctx,dict,i,pat,kana);
+		}
+		return;
+	}
+#ifdef POBOX_PARALLEL
+	{
+		ScanJob tmpl, jobs[MAXSCANTHREADS];
+		int t, nworkers;
+		memset(&tmpl,0,sizeof(tmpl));
+		tmpl.dict = dict; tmpl.segkind = SEG_OKURIGANA;
+		tmpl.kanjipat = kanjipat; tmpl.pat = pat;
+		nworkers = parallel_collect(&tmpl,nthreads,jobs);
+		for(t=0;t<nworkers;t++){
+			for(i=0;i<jobs[t].nhits && ctx->ncands < MAXCANDS;i++)
+				okurigana_add(ctx,dict,jobs[t].hits[i],pat,kana);
+			free(jobs[t].hits);
+		}
+	}
+#endif
+}
+
 static POBOX_INT
 search_impl(PoBoxSearchContext *ctx, UCHAR *pat, int nthreads)
 {
@@ -575,7 +779,6 @@ search_impl(PoBoxSearchContext *ctx, UCHAR *pat, int nthreads)
 	Dict *dict;
 	DicEntry de;
 
-	(void)nthreads;	/* Phase 1: still sequential; Phase 2 uses this */
 
 	if(pat == NULL || strlen(pat) > 100)
 		return 0;
@@ -614,26 +817,11 @@ search_impl(PoBoxSearchContext *ctx, UCHAR *pat, int nthreads)
 			sprintf(searchpat,"%s%s",pat,ctx->exact ? "" : " ");
 			// Example-sentence (context) search
 			if(clen = strlen(ctx->context)){
-				asearch_makepat_st(&ctx->asearch,searchpat,0);
-				for(i=0;i< dict->nentries && ctx->ncands < MAXCANDS;i++){
-					if(dict->entry[i].context == NULL) continue;
-					plen = strlen(dict->entry[i].context);
-					if(plen > clen) continue;
-					if(strcmp(ctx->context+clen-plen,dict->entry[i].context)==0 &&
-						asearch_match_st(&ctx->asearch,kanjipat ? dict->entry[i].word : dict->entry[i].pat)){
-						addcand_ctx(ctx,&(dict->entry[i]));
-					}
-				}
+				scan_segment(ctx,dict,searchpat,0,SEG_CONTEXT,kanjipat,nthreads);
 			}
 			// Word search
 			if(ctx->ncands < MAXCANDS){
-				asearch_makepat_st(&ctx->asearch,searchpat,0);
-				for(i=0;i< dict->nentries && ctx->ncands < MAXCANDS;i++){
-					if(dict->entry[i].context) continue;
-					if(asearch_match_st(&ctx->asearch,kanjipat ? dict->entry[i].word : dict->entry[i].pat)){
-						addcand_ctx(ctx,&(dict->entry[i]));
-					}
-				}
+				scan_segment(ctx,dict,searchpat,0,SEG_WORD,kanjipat,nthreads);
 			}
 		}
 #ifdef USESARY
@@ -683,13 +871,7 @@ printf("dictno = %d\n",dicno);
 		dict = &(dictionaries[dicno]);
 		if(dict->poboxdict->type == POBOXDICT_STANDARD){
 			for(m=1;ctx->ncands< MAXCANDS && m< 2;m++){
-				asearch_makepat_st(&ctx->asearch,searchpat,m);
-				for(i=0;i< dict->nentries && ctx->ncands < MAXCANDS;i++){
-					if(dict->entry[i].context) continue;
-					if(asearch_match_st(&ctx->asearch,kanjipat ? dict->entry[i].word : dict->entry[i].pat)){
-						addcand_ctx(ctx,&(dict->entry[i]));
-					}
-				}
+				scan_segment(ctx,dict,searchpat,m,SEG_WORD,kanjipat,nthreads);
 			}
 			// If no candidate was found, change the pattern and retry
 			if(ctx->ncands == 0 && !kanjipat){
@@ -698,39 +880,12 @@ printf("dictno = %d\n",dicno);
 					*p++ = ' ';
 				}
 				*p = '\0';
-				asearch_makepat_st(&ctx->asearch,searchpat,0);
-				for(i=0;i< dict->nentries;i++){
-					if(asearch_match_st(&ctx->asearch,dict->entry[i].pat)){
-						addcand_ctx(ctx,&(dict->entry[i]));
-					}
-				}
+				scan_segment(ctx,dict,searchpat,0,SEG_ALL,kanjipat,nthreads);
 			}
 			// Simple okurigana search
 printf("okurigana == pat=[%s]\n",pat);
 			if(ctx->ncands == 0 && !ctx->exact && Roma2Kana(pat,kana,rktable)){
-				for(i=0;i< dict->nentries;i++){
-					UCHAR *s;
-					int len;
-					s = dict->entry[i].pat;
-					len = strlen(s);
-					if(strncmp(pat,s,len)==0 &&
-					   consonant(s[len-1]) &&
-					   (!kanjipat) &&
-					   (dict->entry[i].word[0] & 0x80)){
-						UCHAR wordbuf[MAXWORDLEN];
-						if(strlen(dict->entry[i].word) >= sizeof(wordbuf))
-							continue;
-						strcpy(wordbuf,dict->entry[i].word);
-						Roma2Kana(pat+len-1,kana,rktable);
-						if(strlen(wordbuf) + strlen(kana) >= sizeof(wordbuf))
-							continue;
-						strcat(wordbuf,kana);
-						de.word = wordbuf;
-						de.pat = pat;
-						de.context = NULL;
-						addcand_ctx(ctx,&de);
-					}
-				}
+				okurigana_segment(ctx,dict,pat,kanjipat,kana,nthreads);
 			}
 		}
 	}
@@ -764,6 +919,17 @@ POBOX_INT pobox_search_ctx(PoBoxSearchContext *ctx, UCHAR *pat)
 {
 	if(ctx == NULL) return 0;
 	return search_impl(ctx,pat,1);
+}
+
+POBOX_INT pobox_search_par(UCHAR *pat, int nthreads)
+{
+	return search_impl(&default_ctx,pat,nthreads);
+}
+
+POBOX_INT pobox_search_ctx_par(PoBoxSearchContext *ctx, UCHAR *pat, int nthreads)
+{
+	if(ctx == NULL) return 0;
+	return search_impl(ctx,pat,nthreads);
 }
 
 //
