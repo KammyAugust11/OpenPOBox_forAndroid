@@ -150,6 +150,11 @@ private var activeSplit: CursorSplit? = null
 
 /** True while the strip shows post-commit next-word candidates. */
 private var showingContextCandidates = false
+
+/** Instrumentation (see PerfStats): true until the first
+ * candidate refresh after this service instance started, so a
+ * slow event can be attributed to a cold start. */
+private var perfFirstRefresh = true
 private lateinit var expandContainer: LinearLayout
 private lateinit var expandGrid: LinearLayout
 private var expandedVisible = false
@@ -305,11 +310,18 @@ override fun onCreate() {
 super.onCreate()
 applyPalette()
 reloadHapticsPref()
+PerfStats.attach(getSharedPreferences(PREFS_NAME, MODE_PRIVATE))
 val prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
 directMode = prefs.getBoolean(PREF_DIRECT_MODE, false)
 assistMode = AssistMode.values()
 .getOrElse(prefs.getInt(PREF_ASSIST_MODE, 0)) { AssistMode.NORMAL }
 englishMode = prefs.getBoolean(PREF_ENGLISH_MODE, false)
+// Startup load timing (see PerfStats): the dictionary-file
+// preparation below vs. the engine init call are timed
+// separately, to test the "stall right after an update"
+// report (first run copies the bundled dictionary out of
+// the APK; later runs skip the copies).
+val loadT0 = System.nanoTime()
 // The learning dictionary must live in writable app-private storage.
 // First run: seed it from assets (assets/learndic, UTF-8 conversion
 // is NOT applied yet - see README "Remaining issues"; the seed is
@@ -344,8 +356,16 @@ mainDict.outputStream().use { output -> input.copyTo(output)}
 }
 }
 }
+val loadT1 = System.nanoTime()
+val engineWasInitialized = PoBoxEngine.isInitialized
 if (learnDict.exists()) {
 PoBoxEngine.init(learnDict, if (mainDict.exists()) mainDict else null)
+}
+if (!engineWasInitialized && PoBoxEngine.isInitialized) {
+PerfStats.recordLoad(
+(loadT1 - loadT0) / 1_000_000.0,
+(System.nanoTime() - loadT1) / 1_000_000.0
+)
 }
 }
 
@@ -1622,13 +1642,20 @@ else -> PoBoxEngine.setContext(dc.word)
 * recent search, so their indices stay valid for select().
 */
 private fun showContextCandidates() {
+// Timed like refreshCandidates (see PerfStats); recorded
+// as a "context" update.
+val perfT0 = System.nanoTime()
 val res = PoBoxEngine.searchWithPatterns("", prefixMode = true)
+val perfSearchMs = (System.nanoTime() - perfT0) / 1_000_000.0
 candidates = res.mapIndexed { i, (w, p) ->
 DisplayCandidate(w, engineIndex = i, pattern = p)
 }
 showingContextCandidates = true
 renderCandidates()
 updateAssistKeys()
+PerfStats.recordContext(
+(System.nanoTime() - perfT0) / 1_000_000.0, perfSearchMs
+)
 }
 
 // ---- candidate / composing state ------------------------------------
@@ -1843,6 +1870,16 @@ refreshCandidates()
 }
 
 private fun refreshCandidates() {
+// Instrumentation (see PerfStats): the whole refresh is
+// timed, with the main search and the auxiliary searches
+// (partial + segmentation) broken out. Recording is
+// aggregate-only unless the refresh is slow, and can never
+// throw into the input path.
+val perfT0 = System.nanoTime()
+var perfPatternLen = 0
+var perfMainMs = 0.0
+var perfAuxMs = 0.0
+var perfAuxSearches = 0
 // Search on every keystroke: the strip updates incrementally
 // and candidates exist before the reading is complete
 // (partial readings, consonant-only input included).
@@ -1857,13 +1894,20 @@ candidates = emptyList()
 // run on the head pattern; the display still shows
 // the whole composition.
 val pattern = effectivePattern()
+perfPatternLen = pattern.length
 // Auxiliary searches (partial candidates, segmentation)
 // are gathered FIRST: the main search must run last,
 // because select() indices refer to the engine's most
 // recent search result.
+val perfSearchesBefore = PoBoxEngine.searchCount
+val perfAuxT0 = System.nanoTime()
 val partials = partialCandidates(pattern)
 val segmented = segmentedCandidates(pattern)
+perfAuxMs = (System.nanoTime() - perfAuxT0) / 1_000_000.0
+perfAuxSearches = (PoBoxEngine.searchCount - perfSearchesBefore).toInt()
+val perfMainT0 = System.nanoTime()
 val main = PoBoxEngine.searchWithPatterns(pattern, prefixMode =!directMode)
+perfMainMs = (System.nanoTime() - perfMainT0) / 1_000_000.0
 val mainDc = main.mapIndexed { i, (w, p) ->
 DisplayCandidate(w, engineIndex = i, pattern = p)
 }
@@ -1881,6 +1925,12 @@ updateAssistKeys()
 val display = displayComposing()
 readingLabel.text = display
 applyComposingText(display)
+PerfStats.recordRefresh(
+(System.nanoTime() - perfT0) / 1_000_000.0,
+perfPatternLen, perfMainMs, perfAuxMs, perfAuxSearches,
+perfFirstRefresh
+)
+perfFirstRefresh = false
 }
 
 /**
