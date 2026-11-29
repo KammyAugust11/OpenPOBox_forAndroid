@@ -8,11 +8,13 @@ import android.graphics.drawable.StateListDrawable
 import android.inputmethodservice.InputMethodService
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.TypedValue
 import android.text.SpannableString
 import android.text.Spanned
 import android.text.style.ForegroundColorSpan
 import android.text.style.RelativeSizeSpan
+import android.text.style.UnderlineSpan
 import android.view.GestureDetector
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
@@ -153,6 +155,18 @@ private val letterKeyViews = mutableMapOf<Char, View>()
 /** English QWERTY mode: letters compose as-is, no conversion. */
 private var englishMode = false
 private var modeKeyView: TextView? = null
+
+/**
+* Shift state for English mode: OFF, ONE_SHOT (the next
+* letter only) or LOCKED (caps lock). The third row's left
+* key is the shift key in English mode and the 英数カナ
+* form key in Japanese mode; switching modes clears the
+* state (see updateShiftKey).
+*/
+private enum class ShiftState { OFF, ONE_SHOT, LOCKED }
+private var shiftState = ShiftState.OFF
+private var lastShiftTapMs = 0L
+private var shiftKeyView: TextView? = null
 
 /** Bottom-row mode-dependent keys (Touch 6.2 row): the 候補
 * key shows in Japanese mode, the 空白 key in English mode. */
@@ -709,9 +723,15 @@ when {
 i == 0 ->
 // POBox Touch 6.2: 英数カナ key, function-tinted. It
 // cycles the composing text through its form variants
-// (see onFormCycleKey).
+// (see onFormCycleKey). In English mode the same slot
+// is the Shift key instead (tap: one-shot, double-tap
+// or long-press: caps lock - see onShiftTap); the
+// label and face follow the mode via updateShiftKey.
 flickKey(label = "英数カナ", flickLabel = null,
-onTap = { onFormCycleKey()}, function = true)
+onTap = { if (englishMode) onShiftTap() else onFormCycleKey()},
+onLongPress = { if (englishMode) onShiftLock() },
+function = true)
+.also { shiftKeyView = it}
 i <= bottomRow.length -> {
 val ch = bottomRow[i - 1]
 flickKey(label = ch.toString(), flickLabel = null, onTap = { onLetter(ch)})
@@ -1065,8 +1085,21 @@ formOverrideIndex = -1
 // Typing appends to the pattern and returns the cursor
 // to its end: any cursor split is over.
 cursorKanaOffset = null
-composing.append(ch)
-if (englishMode) refreshEnglishComposing() else refreshCandidates()
+// English-mode shift uppercases letters only (the '-'
+// of the long-vowel key and the like pass through
+// unchanged and do not consume a one-shot).
+val shifted = englishMode && shiftState!= ShiftState.OFF &&
+ch.isLetter()
+composing.append(if (shifted) ch.uppercaseChar() else ch)
+if (englishMode) {
+if (shifted && shiftState == ShiftState.ONE_SHOT) {
+shiftState = ShiftState.OFF
+updateShiftKey()
+}
+refreshEnglishComposing()
+} else {
+refreshCandidates()
+}
 }
 
 /**
@@ -1119,6 +1152,8 @@ finalizeComposingRaw()
 }
 }
 englishMode =!englishMode
+// A mode switch always drops the shift state.
+shiftState = ShiftState.OFF
 getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
 .putBoolean(PREF_ENGLISH_MODE, englishMode).apply()
 modeKeyView?.text = if (englishMode) "A" else "あ"
@@ -1134,6 +1169,94 @@ updateAssistKeys()
 private fun updateModeRowKeys() {
 candidateExpandKeyView?.visibility = if (englishMode) View.GONE else View.VISIBLE
 spaceKeyView?.visibility = if (englishMode) View.VISIBLE else View.GONE
+updateShiftKey()
+}
+
+/**
+* Refreshes the third row's left key for the current mode:
+* 英数カナ in Japanese mode (any shift state is cleared),
+* the Shift key in English mode. The shift state reads off
+* the key itself: the plain function face when off, the
+* pressed-tone face and bold ⇪ when one-shot is armed,
+* and a deeper face with an underlined ⇪ when locked.
+*/
+private fun updateShiftKey() {
+val view = shiftKeyView?: return
+if (!englishMode) {
+shiftState = ShiftState.OFF
+view.text = "英数カナ"
+view.typeface = Typeface.DEFAULT
+view.background = keyBackground(true)
+return
+}
+view.text = if (shiftState == ShiftState.LOCKED) {
+SpannableString("⇪").apply {
+setSpan(UnderlineSpan(), 0, length,
+Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+}
+} else {
+"⇪"
+}
+view.typeface = if (shiftState == ShiftState.OFF) {
+Typeface.DEFAULT
+} else {
+Typeface.DEFAULT_BOLD
+}
+view.background = when (shiftState) {
+ShiftState.OFF -> keyBackground(true)
+ShiftState.ONE_SHOT -> shiftFace(COLOR_KEY_FUNC_PRESSED)
+ShiftState.LOCKED -> shiftFace(COLOR_CHIP_SELECTED)
+}
+}
+
+/** A key face with [fill] as its resting colour, for the
+* shift key's state display (pressed/disabled as usual). */
+private fun shiftFace(fill: Int): StateListDrawable {
+fun face(c: Int) = GradientDrawable().apply {
+cornerRadius = dp(6).toFloat()
+setColor(c)
+setStroke(dp(1), COLOR_KEY_STROKE)
+}
+return StateListDrawable().apply {
+addState(intArrayOf(android.R.attr.state_pressed),
+face(COLOR_KEY_PRESSED))
+addState(intArrayOf(-android.R.attr.state_enabled),
+face(COLOR_KEY_DISABLED))
+addState(intArrayOf(), face(fill))
+}
+}
+
+/**
+* Shift key tap (English mode): arms one-shot shift; a
+* second tap while armed locks caps when it lands within
+* the double-tap window and cancels otherwise; a tap
+* while locked releases. The one-shot is consumed by the
+* next letter typed (see onLetter).
+*/
+private fun onShiftTap() {
+val now = SystemClock.uptimeMillis()
+shiftState = when (shiftState) {
+ShiftState.LOCKED -> ShiftState.OFF
+ShiftState.ONE_SHOT ->
+if (now - lastShiftTapMs <= SHIFT_DOUBLE_TAP_MS) {
+ShiftState.LOCKED
+} else {
+ShiftState.OFF
+}
+ShiftState.OFF -> ShiftState.ONE_SHOT
+}
+lastShiftTapMs = now
+updateShiftKey()
+}
+
+/** Shift key long-press (English mode): toggles caps lock. */
+private fun onShiftLock() {
+shiftState = if (shiftState == ShiftState.LOCKED) {
+ShiftState.OFF
+} else {
+ShiftState.LOCKED
+}
+updateShiftKey()
 }
 
 /** 候補 key: toggle the expanded candidate grid (the same
@@ -2252,6 +2375,7 @@ const val FLICK_PREVIEW_DP = 56
 const val REPEAT_INITIAL_DELAY_MS = 400L
 const val REPEAT_INTERVAL_MS = 50L
 const val LONG_PRESS_DELAY_MS = 500L
+const val SHIFT_DOUBLE_TAP_MS = 300L
 const val CHIP_ROW_HEIGHT_DP = 44
 const val PALETTE_HEIGHT_DP = 208
 const val EXPANDED_HEIGHT_DP = 264
