@@ -23,6 +23,18 @@ object PoBoxEngine {
     var isInitialized: Boolean = false
         private set
 
+    /**
+     * Total native searches issued since process start
+     * (instrumentation only - see PerfStats). The IME diffs this
+     * around its auxiliary searches to count how many engine
+     * searches the partial / segmentation passes performed.
+     * Incremented on the IME's main thread; exactness under
+     * concurrency is not required for statistics.
+     */
+    @Volatile
+    var searchCount: Long = 0
+        private set
+
     init {
         System.loadLibrary("pobox")
     }
@@ -65,6 +77,7 @@ object PoBoxEngine {
      */
     fun searchWithPatterns(pattern: String, prefixMode: Boolean): List<Pair<String, String>> {
         if (!isInitialized) return emptyList()
+        searchCount++
         val raw = nativeSearch(pattern.toByteArray(EUC_JP), prefixMode)
             ?: return emptyList()
         val result = ArrayList<Pair<String, String>>(raw.size / 2)
