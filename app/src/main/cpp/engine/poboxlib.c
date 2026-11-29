@@ -50,6 +50,62 @@ static long timeend()
 #define MAXLEARNENTRIES 20000
 
 /*
+ * Load-time rejection of corrupted dictionary entries.
+ *
+ * A learned dictionary written by an older build could be cut
+ * short in the middle of a write, leaving an entry whose word is
+ * a torn UTF-8 sequence; once decoded for display it surfaces as
+ * U+FFFD replacement characters in the candidate list, and since
+ * the learning dictionary is searched first, the garbage ranks
+ * ahead of real candidates.  Dictionary files are UTF-8 (the
+ * bundled one is verified clean), so an entry whose pattern,
+ * word or context is not strictly valid UTF-8 - overlong forms,
+ * surrogates and truncated sequences included - or that already
+ * carries a literal U+FFFD is dropped while loading and never
+ * reaches the search, the converter index or a later save.
+ * pobox_internal_dropped() reports how many entries were dropped
+ * since pobox_init(), for diagnostics.
+ */
+static int dropped_entries = 0;
+
+static int utf8_field_ok(const char *s)
+{
+	const unsigned char *p = (const unsigned char*)s;
+	while(*p){
+		unsigned int cp;
+		int extra, i;
+		if(*p < 0x80){ p++; continue; }
+		if((*p & 0xE0) == 0xC0){
+			cp = *p & 0x1F; extra = 1;
+			if(cp < 2) return 0;	/* overlong */
+		}
+		else if((*p & 0xF0) == 0xE0){ cp = *p & 0x0F; extra = 2; }
+		else if((*p & 0xF8) == 0xF0){
+			cp = *p & 0x07; extra = 3;
+			if(cp > 4) return 0;	/* beyond U+10FFFF */
+		}
+		else return 0;
+		for(i=1;i<=extra;i++){
+			if((p[i] & 0xC0) != 0x80) return 0;
+			cp = (cp << 6) | (p[i] & 0x3F);
+		}
+		if(extra == 2){
+			if(cp < 0x800) return 0;	/* overlong */
+			if(cp >= 0xD800 && cp <= 0xDFFF) return 0;
+		}
+		if(extra == 3 && (cp < 0x10000 || cp > 0x10FFFF)) return 0;
+		if(cp == 0xFFFD) return 0;
+		p += extra + 1;
+	}
+	return 1;
+}
+
+int pobox_internal_dropped(void)
+{
+	return dropped_entries;
+}
+
+/*
  * EUC-JP -> UTF-8 conversion for engine-generated kana.
  *
  * The engine predates UTF-8: Roma2Kana() emits EUC-JP kana, while
@@ -434,6 +490,11 @@ POBOX_INT pobox_usedict(POBoxDict *pbdict)
 				if(*p == '\0' || *w == '\0') continue;
 				if(strlen(p) >= MAXWORDLEN || strlen(w) >= MAXWORDLEN ||
 				   (c && strlen(c) >= MAXWORDLEN)) continue;
+				if(!utf8_field_ok(p) || !utf8_field_ok(w) ||
+				   (c && !utf8_field_ok(c))){
+					dropped_entries++;
+					continue;
+				}
 				if(pobox_regent(pbdict,nwords,w,p,c) == 0)
 					nwords++;
 			}
