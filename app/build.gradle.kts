@@ -8,6 +8,21 @@ android {
     compileSdk = 34
     ndkVersion = "26.1.10909125"
 
+    // Fixed debug keystore committed to the repo (the standard
+    // Android debug key). Without this, every CI runner generates
+    // a fresh throwaway debug key, so each build is signed
+    // differently and Android refuses to install it as an update
+    // over the previous build. With a fixed key, CI builds can be
+    // installed in place one after another.
+    signingConfigs {
+        getByName("debug") {
+            storeFile = file("debug.keystore")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
+    }
+
     defaultConfig {
         applicationId = "net.pitecan.poboxime"
         minSdk = 26
