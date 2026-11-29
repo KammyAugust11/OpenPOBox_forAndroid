@@ -11,6 +11,8 @@ import android.view.inputmethod.InputMethodManager
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.RadioButton
+import android.widget.RadioGroup
 import android.widget.ScrollView
 import android.widget.Switch
 import android.widget.TextView
@@ -144,6 +146,47 @@ class SettingsActivity : Activity() {
                 for (ch in 'a'..'z') editor.remove(PREF_LONGPRESS_PREFIX + ch)
                 editor.apply()
                 recreate()
+            }
+        })
+
+        // ---- long-press duration ----
+        layout.addView(TextView(this).apply {
+            text = "長押し時間"
+            textSize = 18f
+            layoutParams = rowParams(pad)
+        })
+        layout.addView(TextView(this).apply {
+            text = "長押しが成立するまでの時間です。上の文字キーの割り当てのほか、" +
+                "123キーの記号面など、すべての長押しに共通です。"
+            layoutParams = rowParams(pad / 2)
+        })
+        // The stored value is the delay itself; an absent
+        // or out-of-list value means the default. The delay
+        // doubles as the radio button id.
+        val storedDelay = prefs.getInt(
+            PREF_LONGPRESS_DELAY_MS, LONG_PRESS_DELAY_DEFAULT_MS
+        )
+        val currentDelay = if (storedDelay in LONG_PRESS_DELAY_CHOICES_MS) {
+            storedDelay
+        } else {
+            LONG_PRESS_DELAY_DEFAULT_MS
+        }
+        layout.addView(RadioGroup(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = rowParams(pad / 2)
+            for (ms in LONG_PRESS_DELAY_CHOICES_MS) {
+                addView(RadioButton(this@SettingsActivity).apply {
+                    id = ms
+                    text = if (ms == LONG_PRESS_DELAY_DEFAULT_MS) {
+                        "$ms ms（標準）"
+                    } else {
+                        "$ms ms"
+                    }
+                    isChecked = ms == currentDelay
+                })
+            }
+            setOnCheckedChangeListener { _, checkedId ->
+                prefs.edit().putInt(PREF_LONGPRESS_DELAY_MS, checkedId).apply()
             }
         })
 
@@ -308,6 +351,11 @@ class SettingsActivity : Activity() {
         const val PREFS_NAME = "pobox_ime"
         const val PREF_HAPTICS = "haptics"
         const val PREF_LONGPRESS_PREFIX = "longpress_"
+        const val PREF_LONGPRESS_DELAY_MS = "longpress_delay_ms"
+        const val LONG_PRESS_DELAY_DEFAULT_MS = 500
+
+        // Mirror of the service's LONG_PRESS_DELAY_CHOICES_MS.
+        val LONG_PRESS_DELAY_CHOICES_MS = listOf(300, 400, 500, 650, 800)
 
         // Mirror of the service's DEFAULT_LONG_PRESS (the
         // Gboard long-press map).
