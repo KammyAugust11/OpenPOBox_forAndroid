@@ -43,11 +43,43 @@ object PoBoxEngine {
      * keep. Partial readings and consonant-only patterns therefore
      * still return candidates, which the POBox Touch-style UI relies on.
      */
-    fun search(pattern: String, prefixMode: Boolean): List<String> {
-        if (!isInitialized || pattern.isEmpty()) return emptyList()
+    fun search(pattern: String, prefixMode: Boolean): List<String> =
+        searchWithPatterns(pattern, prefixMode).map { it.first }
+
+    /**
+     * Like [search] but also returns each candidate's reading
+     * pattern (romaji, as stored in the dictionary). An empty
+     * [pattern] is allowed here (unlike [search]): with a context
+     * set it produces the next-word (tsunagari) candidates.
+     */
+    fun searchWithPatterns(pattern: String, prefixMode: Boolean): List<Pair<String, String>> {
+        if (!isInitialized) return emptyList()
         val raw = nativeSearch(pattern.toByteArray(EUC_JP), prefixMode)
             ?: return emptyList()
-        return raw.map { decodeCandidate(it) }
+        val result = ArrayList<Pair<String, String>>(raw.size / 2)
+        var i = 0
+        while (i + 1 < raw.size) {
+            val word = decodeCandidate(raw[i])
+            val pat = String(raw[i + 1], EUC_JP)
+            result.add(word to pat)
+            i += 2
+        }
+        return result
+    }
+
+    /**
+     * Set the next-word prediction context to [text] (used after
+     * committing text that did not come from the engine's own
+     * candidate list; engine candidates set it automatically in
+     * nativeSelect). Encoded as UTF-8, matching the bundled
+     * dictionary's context fields.
+     */
+    fun setContext(text: String) {
+        if (isInitialized) nativeSetContext(text.toByteArray(Charsets.UTF_8))
+    }
+
+    fun clearContext() {
+        if (isInitialized) nativeClearContext()
     }
 
     /**
@@ -105,5 +137,7 @@ object PoBoxEngine {
     private external fun nativeSelect(index: Int)
     private external fun nativeRegister(word: ByteArray, pattern: ByteArray)
     private external fun nativeRoma2Kana(romaji: ByteArray): ByteArray?
+    private external fun nativeSetContext(word: ByteArray)
+    private external fun nativeClearContext()
     private external fun nativeClose()
 }

@@ -11,6 +11,7 @@ import android.text.SpannableString
 import android.text.Spanned
 import android.text.style.ForegroundColorSpan
 import android.text.style.RelativeSizeSpan
+import android.view.GestureDetector
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -90,12 +91,20 @@ private enum class Surface { LETTERS, NUMPAD, SYMBOLS, KAOMOJI}
 private data class DisplayCandidate(
 val word: String,
 val engineIndex: Int? = null,
-val learnPattern: String? = null
+val learnPattern: String? = null,
+/** The candidate's dictionary reading (engine candidates only). */
+val pattern: String? = null
 )
 
 private val composing = StringBuilder()
 private var candidates: List<DisplayCandidate> = emptyList()
 private var currentSurface = Surface.LETTERS
+
+/** True while the strip shows post-commit next-word candidates. */
+private var showingContextCandidates = false
+private lateinit var expandContainer: LinearLayout
+private lateinit var expandGrid: LinearLayout
+private var expandedVisible = false
 
 /** false = 予測変換 (prefix/fuzzy), true = 直変換 (exact). */
 private var directMode = false
@@ -242,13 +251,120 @@ kaomojiContainer = buildKaomojiContainer()
 kaomojiContainer.visibility = View.GONE
 root.addView(kaomojiContainer)
 
+expandContainer = buildExpandContainer()
+expandContainer.visibility = View.GONE
+root.addView(expandContainer)
+
+// Flicking down on the candidate strip expands the candidate
+// list (the original POBox Touch gesture): the keyboard hides
+// and every candidate is shown as a grid.
+val flingDetector = GestureDetector(this, object: GestureDetector.SimpleOnGestureListener() {
+override fun onFling(
+e1: MotionEvent?, e2: MotionEvent, vx: Float, vy: Float
+): Boolean {
+if (e1!= null && vy > 600f && e2.y - e1.y > dp(40) &&
+kotlin.math.abs(vy) > kotlin.math.abs(vx)
+) {
+showExpandedCandidates()
+return true
+}
+return false
+}
+})
+candidateScroll.setOnTouchListener { _, ev ->
+flingDetector.onTouchEvent(ev)
+false
+}
+
 showSurface(Surface.LETTERS)
 return root
+}
+
+private fun buildExpandContainer(): LinearLayout {
+val container = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL}
+val header = LinearLayout(this).apply {
+orientation = LinearLayout.HORIZONTAL
+gravity = Gravity.CENTER_VERTICAL
+}
+header.addView(TextView(this).apply {
+text = "候補一覧"
+textSize = 13f
+setTextColor(Color.GRAY)
+setPadding(dp(10), dp(4), 0, dp(4))
+layoutParams = LinearLayout.LayoutParams(
+0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f
+)
+})
+header.addView(plainKey("閉じる") { hideExpandedCandidates()}.apply {
+layoutParams = LinearLayout.LayoutParams(0, dp(40), 1f)
+.apply { setMargins(dp(2), dp(2), dp(2), dp(2))}
+})
+container.addView(header)
+expandGrid = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL}
+val scroll = ScrollView(this).apply {
+layoutParams = LinearLayout.LayoutParams(
+LinearLayout.LayoutParams.MATCH_PARENT, dp(EXPANDED_HEIGHT_DP)
+)
+addView(expandGrid)
+}
+container.addView(scroll)
+return container
+}
+
+private fun showExpandedCandidates() {
+if (candidates.none { it.word.isNotEmpty()}) return
+expandedVisible = true
+renderExpandedCandidates()
+keyboardContainer.visibility = View.GONE
+kaomojiContainer.visibility = View.GONE
+expandContainer.visibility = View.VISIBLE
+}
+
+private fun hideExpandedCandidates() {
+expandedVisible = false
+expandContainer.visibility = View.GONE
+showSurface(currentSurface)
+}
+
+private fun renderExpandedCandidates() {
+expandGrid.removeAllViews()
+val indexed = candidates.withIndex().filter { it.value.word.isNotEmpty()}
+indexed.chunked(EXPANDED_COLUMNS).forEach { chunk ->
+val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL}
+chunk.forEach { (index, dc) ->
+row.addView(TextView(this).apply {
+text = dc.word
+textSize = 16f
+gravity = Gravity.CENTER
+setPadding(dp(6), 0, dp(6), 0)
+layoutParams = LinearLayout.LayoutParams(0, dp(48), 1f)
+.apply { setMargins(dp(3), dp(3), dp(3), dp(3))}
+background = GradientDrawable().apply {
+cornerRadius = dp(8).toFloat()
+setColor(COLOR_KEY_BG)
+setStroke(dp(1), COLOR_KEY_STROKE)
+}
+setTextColor(COLOR_TEXT)
+setOnClickListener {
+hideExpandedCandidates()
+commitCandidate(index)
+}
+})
+}
+repeat(EXPANDED_COLUMNS - chunk.size) {
+row.addView(View(this).apply {
+layoutParams = LinearLayout.LayoutParams(0, dp(48), 1f)
+.apply { setMargins(dp(3), dp(3), dp(3), dp(3))}
+})
+}
+expandGrid.addView(row)
+}
 }
 
 override fun onStartInput(attribute: EditorInfo?, restarting: Boolean) {
 super.onStartInput(attribute, restarting)
 clearComposing()
+PoBoxEngine.clearContext()
 if (::keyboardContainer.isInitialized) showSurface(Surface.LETTERS)
 }
 
@@ -262,6 +378,10 @@ super.onFinishInputView(finishingInput)
 private fun showSurface(surface: Surface) {
 currentSurface = surface
 hideFlickPreview()
+if (::expandContainer.isInitialized) {
+expandContainer.visibility = View.GONE
+expandedVisible = false
+}
 if (surface == Surface.KAOMOJI) {
 ensureKaomojiLoaded()
 keyboardContainer.visibility = View.GONE
@@ -642,6 +762,7 @@ clearComposing()
 }
 }
 currentInputConnection?.commitText(text, 1)
+PoBoxEngine.setContext(text)
 }
 
 private fun onDelete() {
@@ -649,12 +770,20 @@ if (composing.isNotEmpty()) {
 composing.deleteCharAt(composing.length - 1)
 refreshCandidates()
 } else {
+// Deleting already-committed text invalidates the context
+// candidates on display (and the context itself).
+if (showingContextCandidates) {
+candidates = emptyList()
+showingContextCandidates = false
+renderCandidates()
+PoBoxEngine.clearContext()
+}
 currentInputConnection?.deleteSurroundingText(1, 0)
 }
 }
 
 private fun onSpaceOrCommit() {
-if (candidates.isNotEmpty()) {
+if (!showingContextCandidates && candidates.isNotEmpty()) {
 commitCandidate(0)
 } else if (composing.isNotEmpty()) {
 currentInputConnection?.commitText(composing.toString(), 1)
@@ -677,9 +806,32 @@ currentInputConnection?.commitText(dc.word, 1)
 // form variants are committed without learning.
 when {
 dc.engineIndex!= null -> PoBoxEngine.select(dc.engineIndex)
-dc.learnPattern!= null -> PoBoxEngine.register(dc.word, dc.learnPattern)
+dc.learnPattern!= null -> {
+PoBoxEngine.register(dc.word, dc.learnPattern)
+PoBoxEngine.setContext(dc.word)
+}
+else -> PoBoxEngine.setContext(dc.word)
 }
 clearComposing()
+// Tsunagari: immediately offer the next-word candidates for
+// the word just committed (the engine's context search).
+showContextCandidates()
+}
+
+/**
+* Post-commit next-word candidates: an empty-pattern search with
+* the context the JNI layer now holds (the committed word).
+* Context-matching entries lead the list; the rest follows in
+* dictionary order. These are engine candidates of the most
+* recent search, so their indices stay valid for select().
+*/
+private fun showContextCandidates() {
+val res = PoBoxEngine.searchWithPatterns("", prefixMode = true)
+candidates = res.mapIndexed { i, (w, p) ->
+DisplayCandidate(w, engineIndex = i, pattern = p)
+}
+showingContextCandidates = true
+renderCandidates()
 }
 
 // ---- candidate / composing state ------------------------------------
@@ -705,17 +857,26 @@ private fun refreshCandidates() {
 // Search on every keystroke: the strip updates incrementally
 // and candidates exist before the reading is complete
 // (partial readings, consonant-only input included).
+showingContextCandidates = false
 if (composing.isEmpty()) {
 candidates = emptyList()
 } else {
 val pattern = composing.toString()
-val engineWords = PoBoxEngine.search(pattern, prefixMode =!directMode)
-val list = engineWords.mapIndexed { i, w ->
-DisplayCandidate(w, engineIndex = i)
+// Partial candidates （部分確定） are gathered FIRST: the
+// main search must run last, because select() indices refer
+// to the engine's most recent search result.
+val partials = partialCandidates(pattern)
+val main = PoBoxEngine.searchWithPatterns(pattern, prefixMode =!directMode)
+val list = main.mapIndexed { i, (w, p) ->
+DisplayCandidate(w, engineIndex = i, pattern = p)
 }.toMutableList()
-// 英数カナ: client-generated form variants of the current
-// input, appended after the engine candidates, deduplicated.
-val seen = engineWords.toMutableSet()
+val seen = main.map { it.first}.toMutableSet()
+// Order: main candidates, then partial candidates, then
+// client-generated form variants （英数カナ）, deduplicated
+// by word throughout.
+for (pc in partials) {
+if (seen.add(pc.word)) list.add(pc)
+}
 for (variant in formVariants(pattern)) {
 if (seen.add(variant)) list.add(DisplayCandidate(variant))
 }
@@ -725,6 +886,39 @@ renderCandidates()
 val display = displayComposing()
 readingLabel.text = display
 currentInputConnection?.setComposingText(display, 1)
+}
+
+/**
+* Partial-commit candidates: words whose reading is a proper
+* prefix of the typed pattern (e.g. 今日 for "kyouha"), so the
+* head word can be committed first. Rules: predictive mode only;
+* up to 3 longest proper prefixes (length >= 2) that Roma2Kana
+* converts completely (a syllable boundary); exact search per
+* prefix, keeping only candidates whose dictionary pattern
+* equals the prefix; at most 10, longest prefix first.
+*/
+private fun partialCandidates(pattern: String): List<DisplayCandidate> {
+if (directMode || pattern.length < 4) return emptyList()
+val prefixes = mutableListOf<String>()
+for (len in pattern.length - 1 downTo 2) {
+val prefix = pattern.substring(0, len)
+val kana = PoBoxEngine.roma2Kana(prefix)
+if (kana.none { it in 'a'..'z' || it in 'A'..'Z'}) prefixes.add(prefix)
+if (prefixes.size >= 3) break
+}
+if (prefixes.isEmpty()) return emptyList()
+val result = mutableListOf<DisplayCandidate>()
+val seen = mutableSetOf<String>()
+for (prefix in prefixes) {
+val res = PoBoxEngine.searchWithPatterns(prefix, prefixMode = false)
+for ((w, p) in res) {
+if (p == prefix && w.isNotEmpty() && seen.add(w)) {
+result.add(DisplayCandidate(w, learnPattern = prefix))
+}
+}
+if (result.size >= 10) break
+}
+return result.take(10)
 }
 
 /**
@@ -765,6 +959,10 @@ return sb.toString()
 private fun renderCandidates() {
 candidateBar.removeAllViews()
 candidates.forEachIndexed { index, cand ->
+// Empty candidates (the engine's empty-pattern fallback)
+// keep their slot in the list - indices must stay aligned
+// with the engine's result list - but render no chip.
+if (cand.word.isEmpty()) return@forEachIndexed
 candidateBar.addView(candidateChip(index, cand.word))
 }
 // A new search restarts the strip from the left, POBox-style.
@@ -797,6 +995,7 @@ setOnClickListener { commitCandidate(index)}
 private fun clearComposing() {
 composing.setLength(0)
 candidates = emptyList()
+showingContextCandidates = false
 if (::candidateBar.isInitialized) candidateBar.removeAllViews()
 if (::readingLabel.isInitialized) readingLabel.text = ""
 currentInputConnection?.finishComposingText()
@@ -1003,6 +1202,8 @@ const val REPEAT_INITIAL_DELAY_MS = 400L
 const val REPEAT_INTERVAL_MS = 50L
 const val CHIP_ROW_HEIGHT_DP = 44
 const val PALETTE_HEIGHT_DP = 208
+const val EXPANDED_HEIGHT_DP = 264
+const val EXPANDED_COLUMNS = 4
 const val KAOMOJI_CHIP_HEIGHT_DP = 48
 const val SYMBOL_COLUMNS = 6
 const val KAOMOJI_COLUMNS = 2
