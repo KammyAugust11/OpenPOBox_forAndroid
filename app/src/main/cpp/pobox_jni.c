@@ -36,6 +36,20 @@
 static POBoxDict learndic;      /* writable learning dictionary */
 static int initialized = 0;
 
+/*
+ * Context for next-word prediction (the engine's pobox_context).
+ * Mirrors pbserver.c: the context is the last committed word; it
+ * is applied before every search, and nativeSelect updates it to
+ * the selected candidate (after pobox_select has run, so the pair
+ * (old context -> word) is what gets learned).  Kept as raw bytes:
+ * dictionary context fields are byte strings in the dictionary's
+ * own encoding.  Capped at 199 bytes (the engine's context buffer
+ * is MAXWORDLEN=200 including the NUL).
+ */
+#define CONTEXT_MAX 199
+static unsigned char contextbuf[CONTEXT_MAX + 1];
+static int contextlen = 0;
+
 /* Copy a jbyteArray into a NUL-terminated malloc'd buffer. */
 static unsigned char *dup_bytes(JNIEnv *env, jbyteArray arr) {
     jsize len = (*env)->GetArrayLength(env, arr);
@@ -67,6 +81,8 @@ Java_net_pitecan_poboxime_PoBoxEngine_nativeInit(JNIEnv *env, jobject thiz,
 
     if (pobox_init() < 0) return JNI_FALSE;
     if (pobox_usedict(&learndic) < 0) return JNI_FALSE;
+    contextbuf[0] = '\0';
+    contextlen = 0;
     initialized = 1;
     return JNI_TRUE;
 }
@@ -79,8 +95,10 @@ Java_net_pitecan_poboxime_PoBoxEngine_nativeSearch(JNIEnv *env, jobject thiz,
     unsigned char *pat = dup_bytes(env, pattern);
     if (!pat) return NULL;
 
-    /* Mirror pbserver.c: trailing-space style prefix search is expressed
+    /* Mirror pbserver.c: the context is applied before every
+     * search, and trailing-space style prefix search is expressed
      * by the caller via prefixMode; exact match otherwise. */
+    pobox_context(contextbuf, contextlen);
     pobox_searchmode(prefixMode ? 0 : POBOX_EXACT);
     int n = pobox_search(pat);
     free(pat);
@@ -91,12 +109,18 @@ Java_net_pitecan_poboxime_PoBoxEngine_nativeSearch(JNIEnv *env, jobject thiz,
     unsigned char *candpats[MAXCANDS];
     pobox_getcands(cands, candpats, 0, n);
 
+    /* Interleaved pairs: word0, pattern0, word1, pattern1, ...
+     * The patterns let the UI compute partial candidates and
+     * next-key possibilities (assist keyboards). */
     jclass byteArrayClass = (*env)->FindClass(env, "[B");
-    jobjectArray result = (*env)->NewObjectArray(env, n, byteArrayClass, NULL);
+    jobjectArray result = (*env)->NewObjectArray(env, 2 * n, byteArrayClass, NULL);
     for (int i = 0; i < n; i++) {
-        jbyteArray b = to_bytes(env, cands[i] ? cands[i] : (unsigned char *)"");
-        (*env)->SetObjectArrayElement(env, result, i, b);
-        (*env)->DeleteLocalRef(env, b);
+        jbyteArray w = to_bytes(env, cands[i] ? cands[i] : (unsigned char *)"");
+        (*env)->SetObjectArrayElement(env, result, 2 * i, w);
+        (*env)->DeleteLocalRef(env, w);
+        jbyteArray p = to_bytes(env, candpats[i] ? candpats[i] : (unsigned char *)"");
+        (*env)->SetObjectArrayElement(env, result, 2 * i + 1, p);
+        (*env)->DeleteLocalRef(env, p);
     }
     return result;
 }
@@ -104,7 +128,42 @@ Java_net_pitecan_poboxime_PoBoxEngine_nativeSearch(JNIEnv *env, jobject thiz,
 JNIEXPORT void JNICALL
 Java_net_pitecan_poboxime_PoBoxEngine_nativeSelect(JNIEnv *env, jobject thiz,
                                                    jint index) {
-    if (initialized) pobox_select(index);
+    if (!initialized) return;
+    /* Capture the selected word (raw bytes) before selecting:
+     * pobox_select() learns (current context -> word); afterwards
+     * the word becomes the context for the next search. */
+    unsigned char *cands[MAXCANDS];
+    unsigned char *candpats[MAXCANDS];
+    int n = pobox_getcands(cands, candpats, 0, MAXCANDS);
+    unsigned char sel[CONTEXT_MAX + 1];
+    int have = 0;
+    if (index >= 0 && index < n && cands[index]) {
+        strncpy((char *)sel, (char *)cands[index], CONTEXT_MAX);
+        sel[CONTEXT_MAX] = '\0';
+        have = 1;
+    }
+    pobox_select(index);
+    if (have) {
+        strcpy((char *)contextbuf, (char *)sel);
+        contextlen = (int)strlen((char *)contextbuf);
+    }
+}
+
+JNIEXPORT void JNICALL
+Java_net_pitecan_poboxime_PoBoxEngine_nativeSetContext(JNIEnv *env, jobject thiz,
+                                                       jbyteArray word) {
+    unsigned char *w = dup_bytes(env, word);
+    if (!w) return;
+    strncpy((char *)contextbuf, (char *)w, CONTEXT_MAX);
+    contextbuf[CONTEXT_MAX] = '\0';
+    contextlen = (int)strlen((char *)contextbuf);
+    free(w);
+}
+
+JNIEXPORT void JNICALL
+Java_net_pitecan_poboxime_PoBoxEngine_nativeClearContext(JNIEnv *env, jobject thiz) {
+    contextbuf[0] = '\0';
+    contextlen = 0;
 }
 
 JNIEXPORT void JNICALL
