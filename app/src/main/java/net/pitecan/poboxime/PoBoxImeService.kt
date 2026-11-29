@@ -1,5 +1,6 @@
 package net.pitecan.poboxime
 
+import android.content.SharedPreferences
 import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.Typeface
@@ -338,19 +339,17 @@ learnDict.outputStream().use { input.copyTo(it)}
 if (!learnDict.exists()) {
 runCatching { learnDict.createNewFile() }
 }
-// The bundled dictionary (fugodic + postal + modern, 234k
-// entries) ships as an asset; the engine reads dictionaries
-// from real files, so copy it out once. Until this was wired
-// up, only the learning dictionary was ever registered and
-// the bundled entries never reached the device.
+// The bundled dictionary (fugodic + postal + modern)
+// ships as an asset; the engine reads dictionaries from
+// real files, so it is extracted to filesDir. The extraction
+// is versioned (see refreshBundledDict): the original
+// copy-if-absent logic froze the dictionary at whatever
+// version the first install carried, and later dictionary
+// improvements shipped in the APK never reached the device.
+// The learning dictionary above is a separate file and is
+// never touched by the refresh.
 val mainDict = File(filesDir, "fugodic-utf8.txt")
-if (!mainDict.exists()) {
-runCatching {
-assets.open("fugodic-utf8.txt").use { input ->
-mainDict.outputStream().use { output -> input.copyTo(output)}
-}
-}
-}
+refreshBundledDict(mainDict, prefs)
 val loadT1 = System.nanoTime()
 val engineWasInitialized = PoBoxEngine.isInitialized
 if (learnDict.exists()) {
@@ -361,7 +360,85 @@ PerfStats.recordLoad(
 (loadT1 - loadT0) / 1_000_000.0,
 (System.nanoTime() - loadT1) / 1_000_000.0
 )
+PerfStats.recordDictInfo(PoBoxEngine.mainDictEntries())
 }
+}
+
+/**
+* Make sure the extracted bundled dictionary in filesDir
+* matches the asset bundled in this APK. The asset's version
+* is identified by a content marker (byte size + FNV-1a hash)
+* recorded in preferences whenever a copy is made.
+*
+* Fast path: the marker is recorded and the APK's update
+* time has not moved since, so the copy is current and the
+* asset is never opened (this is the every-start path and
+* costs nothing, as the old copy-if-absent check did).
+* Otherwise the asset is streamed once into a temporary
+* file while its marker is computed, and the temporary file
+* replaces the extracted one only if the marker actually
+* differs (or the extracted file is missing/truncated) - a
+* mere APK reinstall with the same dictionary costs one
+* streaming pass and no replacement. The learning dictionary
+* is a different file and is never touched here.
+*/
+private fun refreshBundledDict(mainDict: File, prefs: SharedPreferences) {
+val apkTime = runCatching {
+packageManager.getPackageInfo(packageName, 0).lastUpdateTime
+}.getOrDefault(-1L)
+val knownSize = prefs.getLong(PREF_DICT_ASSET_SIZE, -1L)
+val knownHash = prefs.getLong(PREF_DICT_ASSET_HASH, 0L)
+val knownApkTime = prefs.getLong(PREF_DICT_APK_TIME, -1L)
+if (mainDict.exists() && knownSize >= 0 && apkTime > 0 &&
+apkTime == knownApkTime && mainDict.length() == knownSize
+) {
+return
+}
+val tmp = File(filesDir, mainDict.name + ".tmp")
+var size = 0L
+var hash = -3750763034362895579L // FNV-1a 64 offset basis
+val copied = runCatching {
+assets.open(MAIN_DICT_ASSET).use { input ->
+tmp.outputStream().use { output ->
+val buf = ByteArray(64 * 1024)
+while (true) {
+val n = input.read(buf)
+if (n < 0) break
+for (i in 0 until n) {
+hash = (hash xor (buf[i].toLong() and 0xFF)) * 1099511628211L
+}
+output.write(buf, 0, n)
+size += n
+}
+}
+}
+true
+}.getOrDefault(false)
+if (!copied) {
+tmp.delete()
+return
+}
+val extractedOk = mainDict.exists() && mainDict.length() == size
+if (knownSize == size && knownHash == hash && extractedOk) {
+// Same dictionary content; only the APK timestamp moved.
+tmp.delete()
+} else {
+val replaced = runCatching {
+if (!tmp.renameTo(mainDict)) {
+tmp.inputStream().use { input ->
+mainDict.outputStream().use { output -> input.copyTo(output)}
+}
+tmp.delete()
+}
+true
+}.getOrDefault(false)
+if (!replaced) return
+}
+prefs.edit()
+.putLong(PREF_DICT_ASSET_SIZE, size)
+.putLong(PREF_DICT_ASSET_HASH, hash)
+.putLong(PREF_DICT_APK_TIME, apkTime)
+.apply()
 }
 
 override fun onDestroy() {
@@ -2558,6 +2635,13 @@ const val PREF_DIRECT_MODE = "direct_mode"
 const val PREF_ASSIST_MODE = "assist_mode"
 const val PREF_ENGLISH_MODE = "english_mode"
 const val PREF_HAPTICS = "haptics"
+// Bundled-dictionary version marker (see refreshBundledDict):
+// the extracted asset's byte size + FNV-1a hash, and the APK
+// update time at which the marker was last verified.
+const val PREF_DICT_ASSET_SIZE = "bundled_dict_asset_size"
+const val PREF_DICT_ASSET_HASH = "bundled_dict_asset_hash"
+const val PREF_DICT_APK_TIME = "bundled_dict_apk_time"
+const val MAIN_DICT_ASSET = "fugodic-utf8.txt"
 
 /** Full-width katakana -> half-width (dakuten forms become 2 chars). */
 val HALFWIDTH_KATAKANA: Map<Char, String> = mapOf(

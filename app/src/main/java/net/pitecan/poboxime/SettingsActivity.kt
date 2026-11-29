@@ -118,6 +118,28 @@ class SettingsActivity : Activity() {
             sb.append("辞書ファイルの準備: ").append(ms(load.prepMs)).append('\n')
             sb.append("エンジン初期化＋辞書読み込み: ").append(ms(load.initMs)).append('\n')
         }
+        // Bundled dictionary load state: the live count when
+        // the engine is initialised in this process, else the
+        // last startup's persisted count. A failed load used
+        // to be invisible (the IME silently ran on the
+        // learning dictionary alone); it is spelled out here.
+        val dictEntries = if (PoBoxEngine.isInitialized) {
+            PoBoxEngine.mainDictEntries()
+        } else {
+            PerfStats.mainDictEntries()
+        }
+        sb.append("同梱辞書: ")
+        when {
+            dictEntries == null ->
+                sb.append("（まだ記録がありません）\n")
+            dictEntries > 0 ->
+                sb.append(String.format(Locale.US, "%,d", dictEntries))
+                    .append(" 件\n")
+            dictEntries == -2 ->
+                sb.append("読み込まれていません（学習辞書のみで動作）\n")
+            else ->
+                sb.append("読み込み失敗 — 学習辞書のみで動作しています\n")
+        }
 
         val agg = PerfStats.aggregates()
         sb.append("\n■ 候補更新の集計\n")

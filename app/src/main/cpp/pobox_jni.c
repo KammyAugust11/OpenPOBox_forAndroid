@@ -44,6 +44,14 @@ static POBoxDict learndic;      /* writable learning dictionary */
 static POBoxDict maindic;       /* bundled read-only dictionary */
 static int initialized = 0;
 
+/* Entry count of the bundled dictionary as loaded by
+ * nativeInit, exposed so a silent load failure is visible on
+ * the settings screen instead of the IME quietly running on
+ * the learning dictionary alone: >= 0 = entries loaded,
+ * -1 = load attempted but failed, -2 = no bundled dictionary
+ * supplied / not initialised. */
+static int main_dict_entries = -2;
+
 /*
  * Context for next-word prediction (the engine's pobox_context).
  * Mirrors pbserver.c: the context is the last committed word; it
@@ -97,7 +105,10 @@ Java_net_pitecan_poboxime_PoBoxEngine_nativeInit(JNIEnv *env, jobject thiz,
     /* The bundled dictionary (fugodic + postal + modern) is
      * registered second, read-only. A load failure here is not
      * fatal: the IME keeps working with the learning dictionary
-     * alone rather than not working at all. */
+     * alone rather than not working at all - but the outcome is
+     * recorded in main_dict_entries so the failure is visible
+     * (previously the result was silently discarded). */
+    main_dict_entries = -2;
     if (mainDictPath) {
         const char *mpath = (*env)->GetStringUTFChars(env, mainDictPath, NULL);
         if (mpath) {
@@ -107,7 +118,11 @@ Java_net_pitecan_poboxime_PoBoxEngine_nativeInit(JNIEnv *env, jobject thiz,
             maindic.type = POBOXDICT_TEXT;
             maindic.readonly = 1;
             (*env)->ReleaseStringUTFChars(env, mainDictPath, mpath);
-            (void)pobox_usedict(&maindic);
+            if (pobox_usedict(&maindic) < 0) {
+                main_dict_entries = -1;
+            } else {
+                main_dict_entries = (int)pobox_entries(&maindic);
+            }
         }
     }
     contextbuf[0] = '\0';
@@ -240,10 +255,18 @@ Java_net_pitecan_poboxime_PoBoxEngine_nativeRoma2Kana(JNIEnv *env, jobject thiz,
     return to_bytes(env, kana_utf8);
 }
 
+/* The bundled dictionary's loaded entry count, recorded by
+ * nativeInit (see main_dict_entries for the value encoding). */
+JNIEXPORT jint JNICALL
+Java_net_pitecan_poboxime_PoBoxEngine_nativeMainDictEntries(JNIEnv *env, jobject thiz) {
+    return (jint)main_dict_entries;
+}
+
 JNIEXPORT void JNICALL
 Java_net_pitecan_poboxime_PoBoxEngine_nativeClose(JNIEnv *env, jobject thiz) {
     if (!initialized) return;
     pobox_usedict(NULL);    /* saves the learning dictionary, as "0" does */
     pobox_finish();
     initialized = 0;
+    main_dict_entries = -2;
 }
