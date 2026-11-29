@@ -536,7 +536,8 @@ gravity = Gravity.CENTER
 // QWERTY <-> English QWERTY; the label shows the current mode.
 bottom.addView(
 plainKey(if (englishMode) "A" else "あ") { toggleEnglishMode()}
-.also { modeKeyView = it}
+// plainKey returns View; the underlying key is a Button.
+.also { modeKeyView = it as TextView}
 )
 bottom.addView(plainKey("123") { showSurface(Surface.NUMPAD)})
 bottom.addView(plainKey("記号") { showSurface(Surface.SYMBOLS)})
