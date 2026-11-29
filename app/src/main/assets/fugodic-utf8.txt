@@ -100723,6 +100723,8 @@ choukoureishakai	超高齢社会
 choukoureisyakai	超高齢社会
 choukourenzu	調光レンズ
 chouonpakensa	超音波検査
+chouoshi	長押し
+chouosi	長押し
 choushuukijishindou	長周期地震動
 choushuukijisindou	長周期地震動
 choushuukizishindou	長周期地震動
@@ -100760,6 +100762,8 @@ cyoukoureishakai	超高齢社会
 cyoukoureisyakai	超高齢社会
 cyoukourenzu	調光レンズ
 cyouonpakensa	超音波検査
+cyouoshi	長押し
+cyouosi	長押し
 cyoushuukijishindou	長周期地震動
 cyu-hai	チューハイ
 cyuuiketsujotadoushou	注意欠如多動症
@@ -103835,6 +103839,8 @@ nadarechuuihou	なだれ注意報
 nadarecyuuihou	なだれ注意報
 nadaretyuuihou	なだれ注意報
 nagaiyure	長い揺れ
+nagaoshi	長押し
+nagaosi	長押し
 nagaraunten	ながら運転
 nagesen	投げ銭
 naibi	ナビ
@@ -106571,6 +106577,8 @@ tyoukoureishakai	超高齢社会
 tyoukoureisyakai	超高齢社会
 tyoukourenzu	調光レンズ
 tyouonpakensa	超音波検査
+tyouoshi	長押し
+tyouosi	長押し
 tyoushuukijishindou	長周期地震動
 tyu-hai	チューハイ
 tyuuiketsujotadoushou	注意欠如多動症
@@ -235223,6 +235231,8 @@ souteinai	想定内
 souzousei	創造性
 suiminchuu	睡眠中
 sumahoyou	スマホ用
+suujiki-	数字キー
+suujikii	数字キー
 syorichuu	処理中
 syorigo	処理後
 syoriji	処理時
