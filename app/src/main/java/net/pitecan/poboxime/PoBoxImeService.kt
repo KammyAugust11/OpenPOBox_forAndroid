@@ -464,8 +464,14 @@ keyboardContainer.addView(view)
 }
 
 /** A plain (non-flick) key with the standard key styling. */
-private fun plainKey(label: CharSequence, repeatable: Boolean = false, action: () -> Unit): View =
-flickKey(label = label, flickLabel = null, onTap = action, repeatable = repeatable)
+private fun plainKey(
+label: CharSequence,
+repeatable: Boolean = false,
+function: Boolean = false,
+action: () -> Unit
+): View =
+flickKey(label = label, flickLabel = null, onTap = action,
+repeatable = repeatable, function = function)
 
 /**
 * Navigation row shared by all surfaces: a button for every other
@@ -588,9 +594,9 @@ gravity = Gravity.CENTER
 keys.forEach { key ->
 when {
 key == "⌫" ->
-row.addView(plainKey(key, repeatable = true) { onDelete()})
+row.addView(plainKey(key, repeatable = true, function = true) { onDelete()})
 key == "." || key == "," ->
-row.addView(plainKey(key) { onNumpadPunct(key)})
+row.addView(plainKey(key, function = true) { onNumpadPunct(key)})
 else ->
 row.addView(plainKey(key) { onNumpadDigit(key[0])})
 }
@@ -606,10 +612,10 @@ val last = LinearLayout(this).apply {
 orientation = LinearLayout.HORIZONTAL
 gravity = Gravity.CENTER
 }
-last.addView(plainKey("記号") { showSurface(Surface.SYMBOLS)})
+last.addView(plainKey("記号", function = true) { showSurface(Surface.SYMBOLS)})
 last.addView(plainKey("0") { onNumpadDigit('0')})
-last.addView(plainKey("顔") { showSurface(Surface.KAOMOJI)})
-last.addView(plainKey("ABC") { showSurface(Surface.LETTERS)})
+last.addView(plainKey("顔", function = true) { showSurface(Surface.KAOMOJI)})
+last.addView(plainKey("ABC", function = true) { showSurface(Surface.LETTERS)})
 layout.addView(last)
 return layout
 }
@@ -1505,7 +1511,8 @@ label: CharSequence,
 flickLabel: String?,
 onTap: () -> Unit,
 onFlick: (() -> Unit)? = null,
-repeatable: Boolean = false
+repeatable: Boolean = false,
+function: Boolean = false
 ): FlickKeyButton {
 return FlickKeyButton(flickLabel, onTap, onFlick, repeatable).apply {
 text = label
@@ -1516,7 +1523,9 @@ setTextColor(COLOR_TEXT)
 // Custom key face instead of the stock Button drawing:
 // white rounded rect with a hairline stroke, darker while
 // pressed, flat grey when disabled (assist keyboards).
-background = keyBackground()
+// Function keys get a slightly deeper face (see
+// keyBackground) so they read as modifiers.
+background = keyBackground(function)
 stateListAnimator = null
 elevation = 0f
 layoutParams = LinearLayout.LayoutParams(0, dp(KEY_HEIGHT_DP), 1f)
@@ -1525,16 +1534,17 @@ layoutParams = LinearLayout.LayoutParams(0, dp(KEY_HEIGHT_DP), 1f)
 }
 
 /** Fresh state-list key face (drawables must not be shared across keys). */
-private fun keyBackground(): StateListDrawable {
+private fun keyBackground(function: Boolean = false): StateListDrawable {
 fun face(fill: Int) = GradientDrawable().apply {
 cornerRadius = dp(6).toFloat()
 setColor(fill)
 setStroke(dp(1), COLOR_KEY_STROKE)
 }
 return StateListDrawable().apply {
-addState(intArrayOf(android.R.attr.state_pressed), face(COLOR_KEY_PRESSED))
+addState(intArrayOf(android.R.attr.state_pressed),
+face(if (function) COLOR_KEY_FUNC_PRESSED else COLOR_KEY_PRESSED))
 addState(intArrayOf(-android.R.attr.state_enabled), face(COLOR_KEY_DISABLED))
-addState(intArrayOf(), face(COLOR_KEY_BG))
+addState(intArrayOf(), face(if (function) COLOR_KEY_FUNC_BG else COLOR_KEY_BG))
 }
 }
 
@@ -1668,6 +1678,10 @@ val COLOR_BG_STRIP = Color.rgb(0xEC, 0xEE, 0xEF)
 val COLOR_DIVIDER = Color.rgb(0xB4, 0xB9, 0xBD)
 val COLOR_KEY_BG = Color.rgb(0xFF, 0xFF, 0xFF)
 val COLOR_KEY_PRESSED = Color.rgb(0xC6, 0xCC, 0xD1)
+// Function/symbol keys: one subtle step deeper than the
+// letter/digit faces, like modifier keys on other keyboards.
+val COLOR_KEY_FUNC_BG = Color.rgb(0xE9, 0xEC, 0xEE)
+val COLOR_KEY_FUNC_PRESSED = Color.rgb(0xD0, 0xD5, 0xDA)
 val COLOR_KEY_DISABLED = Color.rgb(0xE4, 0xE7, 0xE9)
 val COLOR_KEY_STROKE = Color.rgb(0xAC, 0xB2, 0xB8)
 val COLOR_CHIP_SELECTED = Color.rgb(0xC6, 0xCC, 0xD1)
