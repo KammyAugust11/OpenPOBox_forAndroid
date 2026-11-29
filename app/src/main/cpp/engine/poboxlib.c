@@ -7,6 +7,7 @@
 
 #include <stdio.h>
 #include <strings.h>
+#include <stdlib.h>
 #include "asearch.h"
 #include "romakana.h"
 #include "poboxlib.h"
@@ -475,34 +476,72 @@ POBOX_INT pobox_delword(POBoxDict *pbdict, UCHAR *word, UCHAR *pat)
 /////////////////////////////////////////////////////////////////
 
 #define MAXCANDS 40
-static UCHAR *cands[MAXCANDS];
-static UCHAR *candspat[MAXCANDS];
-static int ncands = 0;
 
-static int exact = 0;
-static int approximate = 0;
-static UCHAR context[MAXWORDLEN] = "";
+//
+//	Search context (parallel-search branch, Phase 1).
+//	Everything pobox_search() used to keep in file-static variables
+//	(the candidate list, the search mode, the context string and
+//	the asearch pattern state) now lives in this struct, so that
+//	searches no longer share mutable state.  The legacy API runs
+//	on default_ctx and behaves exactly as before.
+//
+struct PoBoxSearchContext {
+	UCHAR *cands[MAXCANDS];
+	UCHAR *candspat[MAXCANDS];
+	int ncands;
+	int exact;
+	int approximate;
+	UCHAR context[MAXWORDLEN];
+	AsearchState asearch;
+};
+
+static struct PoBoxSearchContext default_ctx;
 
 static RomaKana *rktable;
 
+PoBoxSearchContext *pobox_searchctx_new(void)
+{
+	return (PoBoxSearchContext*)calloc(1,sizeof(PoBoxSearchContext));
+}
+
+void pobox_searchctx_free(PoBoxSearchContext *ctx)
+{
+	int i;
+	if(ctx == NULL) return;
+#ifndef USEGC
+	for(i=0;i<ctx->ncands;i++){
+		if(ctx->cands[i]) free(ctx->cands[i]);
+		if(ctx->candspat[i]) free(ctx->candspat[i]);
+	}
+#endif
+	free(ctx);
+}
+
 void pobox_searchmode(POBOX_INT mode)
 {
-	exact = ((mode & POBOX_EXACT) ? 1 : 0);
-	approximate = ((mode | POBOX_APPROXIMATE) ? 1 : 0);
+	pobox_searchctx_searchmode(&default_ctx,mode);
+}
+
+void pobox_searchctx_searchmode(PoBoxSearchContext *ctx, POBOX_INT mode)
+{
+	if(ctx == NULL) return;
+	ctx->exact = ((mode & POBOX_EXACT) ? 1 : 0);
+	ctx->approximate = ((mode | POBOX_APPROXIMATE) ? 1 : 0);
 }
 
 static int
-addcand(DicEntry *de)
+addcand_ctx(PoBoxSearchContext *ctx, DicEntry *de)
 {
 	int i;
-	for(i=0;i< ncands;i++){
-		if(strcmp(cands[i],de->word)==0)
+	for(i=0;i< ctx->ncands;i++){
+		if(strcmp(ctx->cands[i],de->word)==0)
 		return 0;
 	}
-	cands[ncands] = strdup(de->word);
-	candspat[ncands] = strdup(de->pat);
-	ncands++;
-	return (ncands >= MAXCANDS ? -1 : 0);
+	if(ctx->ncands >= MAXCANDS) return -1;	/* the original wrote past the array here */
+	ctx->cands[ctx->ncands] = strdup(de->word);
+	ctx->candspat[ctx->ncands] = strdup(de->pat);
+	ctx->ncands++;
+	return (ctx->ncands >= MAXCANDS ? -1 : 0);
 }
 
 static int
@@ -520,13 +559,14 @@ consonant(int c)
 //
 // 単語検索
 //
-POBOX_INT pobox_search(UCHAR *pat)
+static POBOX_INT
+search_impl(PoBoxSearchContext *ctx, UCHAR *pat, int nthreads)
 {
 	int i,j;
 	int m;
 	UCHAR *s,*p;
 	int clen,plen;
-	int kanjipat;		// 検索に漢字を使用するかどうか
+	int kanjipat;
 	int dicno;
 
 	UCHAR searchpat[1000];
@@ -535,71 +575,74 @@ POBOX_INT pobox_search(UCHAR *pat)
 	Dict *dict;
 	DicEntry de;
 
+	(void)nthreads;	/* Phase 1: still sequential; Phase 2 uses this */
+
 	if(pat == NULL || strlen(pat) > 100)
 		return 0;
 
 #ifndef USEGC
-	for(i=0;i<ncands;i++){
-		if(cands[i]) free(cands[i]);
-		if(candspat[i]) free(candspat[i]);
+	for(i=0;i<ctx->ncands;i++){
+		if(ctx->cands[i]) free(ctx->cands[i]);
+		if(ctx->candspat[i]) free(ctx->candspat[i]);
 	}
 #endif
-	ncands = 0;
+	ctx->ncands = 0;
 
 	kanjipat = (*pat & 0x80 ? 1 : 0);
 
-	// 完全マッチを指定されたときは、ひらがな/カタカナ/ASCIIを候補にする
-	if(exact){
+	// If exact match is specified, the pattern itself in
+	// hiragana/katakana/ASCII form becomes a candidate.
+	if(ctx->exact){
 		Roma2Kana(pat,kana,rktable);
 		de.pat = pat;
 		de.word = kana;
 		de.context = NULL;
-		addcand(&de);
+		addcand_ctx(ctx,&de);
 		for(s=kana;*s;s+=2){
 			if(*s == 0xa4) *s = 0xa5;
 		}
-		addcand(&de);
+		addcand_ctx(ctx,&de);
 		de.word = pat;
-		addcand(&de);
+		addcand_ctx(ctx,&de);
 	}
 
-	// 最初は各辞書について曖昧無しで検索
-	for(dicno=0;dicno<ndictionaries && ncands < MAXCANDS; dicno++){
+	// First, search every dictionary without ambiguity
+	for(dicno=0;dicno<ndictionaries && ctx->ncands < MAXCANDS; dicno++){
 		dict = &(dictionaries[dicno]);
 		if(dict->poboxdict->type == POBOXDICT_STANDARD){
-			// asearchのための検索パタン作成
-			sprintf(searchpat,"%s%s",pat,exact ? "" : " ");
-			// 例文検索
-			if(clen = strlen(context)){
-				asearch_makepat(searchpat,0);
-				for(i=0;i< dict->nentries && ncands < MAXCANDS;i++){
+			// Build the search pattern for asearch
+			sprintf(searchpat,"%s%s",pat,ctx->exact ? "" : " ");
+			// Example-sentence (context) search
+			if(clen = strlen(ctx->context)){
+				asearch_makepat_st(&ctx->asearch,searchpat,0);
+				for(i=0;i< dict->nentries && ctx->ncands < MAXCANDS;i++){
 					if(dict->entry[i].context == NULL) continue;
 					plen = strlen(dict->entry[i].context);
 					if(plen > clen) continue;
-					if(strcmp(context+clen-plen,dict->entry[i].context)==0 &&
-						asearch_match(kanjipat ? dict->entry[i].word : dict->entry[i].pat)){
-						addcand(&(dict->entry[i]));
+					if(strcmp(ctx->context+clen-plen,dict->entry[i].context)==0 &&
+						asearch_match_st(&ctx->asearch,kanjipat ? dict->entry[i].word : dict->entry[i].pat)){
+						addcand_ctx(ctx,&(dict->entry[i]));
 					}
 				}
 			}
-			// 単語検索
-			if(ncands < MAXCANDS){
-				asearch_makepat(searchpat,0);
-				for(i=0;i< dict->nentries && ncands < MAXCANDS;i++){
+			// Word search
+			if(ctx->ncands < MAXCANDS){
+				asearch_makepat_st(&ctx->asearch,searchpat,0);
+				for(i=0;i< dict->nentries && ctx->ncands < MAXCANDS;i++){
 					if(dict->entry[i].context) continue;
-					if(asearch_match(kanjipat ? dict->entry[i].word : dict->entry[i].pat)){
-						addcand(&(dict->entry[i]));
+					if(asearch_match_st(&ctx->asearch,kanjipat ? dict->entry[i].word : dict->entry[i].pat)){
+						addcand_ctx(ctx,&(dict->entry[i]));
 					}
 				}
 			}
 		}
 #ifdef USESARY
 		else if(dict->poboxdict->type == POBOXDICT_SARY){
-			sprintf(searchpat,"%s%s",pat,exact ? "\t" : "");
+			sprintf(searchpat,"%s%s",pat,ctx->exact ? "\t" : "");
 			if(saryer_search(dict->saryer,searchpat)) {
 				gchar *line, *s;
 				saryer_sort_occurrences(dict->saryer);
-				for(;(line = saryer_get_next_line(dict->saryer)) && ncands < MAXCANDS;){
+				for(;(line = saryer_get_next_line(dict->saryer)) && ctx->ncands < MAXCANDS;){
 					de.pat = line;
 					for(s = line;*s && *s != '\t';s++);
 					*s++ = '\0';
@@ -607,7 +650,7 @@ POBOX_INT pobox_search(UCHAR *pat)
 					for(;*s && *s != '\n' && *s != '\r';s++);
 					*s = '\0';
 					de.context = NULL;
-					addcand(&de);
+					addcand_ctx(ctx,&de);
 					g_free(line);
 				}
 			}
@@ -615,10 +658,10 @@ POBOX_INT pobox_search(UCHAR *pat)
 #endif
 #ifdef USELOOKUP
 		else if(dict->poboxdict->type == POBOXDICT_LOOKUP){
-			sprintf(searchpat,"%s%s",pat,exact ? "\t" : "");
+			sprintf(searchpat,"%s%s",pat,ctx->exact ? "\t" : "");
 			if(lookup_search(dict->lookup,searchpat)){
 				char *line, *s;
-				for(;(line = lookup_get_next_line(dict->lookup)) && ncands < MAXCANDS;){
+				for(;(line = lookup_get_next_line(dict->lookup)) && ctx->ncands < MAXCANDS;){
 					de.pat = line;
 					for(s = line;*s && *s != '\t';s++);
 					*s++ = '\0';
@@ -626,7 +669,7 @@ POBOX_INT pobox_search(UCHAR *pat)
 					for(;*s && *s != '\t' && *s != '\n' && *s != '\r';s++);
 					*s = '\0';
 					de.context = NULL;
-					addcand(&de);
+					addcand_ctx(ctx,&de);
 					free(line);
 				}
 			}
@@ -634,45 +677,44 @@ POBOX_INT pobox_search(UCHAR *pat)
 #endif
 	}
 
-	// 曖昧検索
-	for(dicno=0;dicno<ndictionaries && ncands < MAXCANDS; dicno++){
+	// Approximate search
+	for(dicno=0;dicno<ndictionaries && ctx->ncands < MAXCANDS; dicno++){
 printf("dictno = %d\n",dicno);
 		dict = &(dictionaries[dicno]);
 		if(dict->poboxdict->type == POBOXDICT_STANDARD){
-			for(m=1;ncands< MAXCANDS && m< 2;m++){
-				asearch_makepat(searchpat,m);
-				for(i=0;i< dict->nentries && ncands < MAXCANDS;i++){
+			for(m=1;ctx->ncands< MAXCANDS && m< 2;m++){
+				asearch_makepat_st(&ctx->asearch,searchpat,m);
+				for(i=0;i< dict->nentries && ctx->ncands < MAXCANDS;i++){
 					if(dict->entry[i].context) continue;
-					if(asearch_match(kanjipat ? dict->entry[i].word : dict->entry[i].pat)){
-						addcand(&(dict->entry[i]));
+					if(asearch_match_st(&ctx->asearch,kanjipat ? dict->entry[i].word : dict->entry[i].pat)){
+						addcand_ctx(ctx,&(dict->entry[i]));
 					}
 				}
 			}
-			// 候補がみつからない場合はパタンを変えて曖昧検索を行なう
-			if(ncands == 0 && !kanjipat){
+			// If no candidate was found, change the pattern and retry
+			if(ctx->ncands == 0 && !kanjipat){
 				for(p=searchpat,s=pat;*s;s++){ // 'dsg' => 'd s g ', etc.
 					*p++ = *s;
 					*p++ = ' ';
 				}
 				*p = '\0';
-				asearch_makepat(searchpat,0);
-				for(i=0;i< dict->nentries && ncands < MAXCANDS;i++){
-					if(asearch_match(dict->entry[i].pat)){
-						addcand(&(dict->entry[i]));
+				asearch_makepat_st(&ctx->asearch,searchpat,0);
+				for(i=0;i< dict->nentries;i++){
+					if(asearch_match_st(&ctx->asearch,dict->entry[i].pat)){
+						addcand_ctx(ctx,&(dict->entry[i]));
 					}
 				}
 			}
-			// 簡易送りがな検索
+			// Simple okurigana search
 printf("okurigana == pat=[%s]\n",pat);
-			if(ncands == 0 && !exact && Roma2Kana(pat,kana,rktable)){
-				for(i=0;i< dict->nentries && ncands < MAXCANDS;i++){
+			if(ctx->ncands == 0 && !ctx->exact && Roma2Kana(pat,kana,rktable)){
+				for(i=0;i< dict->nentries;i++){
 					UCHAR *s;
 					int len;
 					s = dict->entry[i].pat;
 					len = strlen(s);
-//printf("s=[%s], kanjipat=%d, word=[%s]\n",s,kanjipat,dict->entry[i].word);
-					if(strncmp(pat,s,len)==0 && 
-					   consonant(s[len-1]) && 
+					if(strncmp(pat,s,len)==0 &&
+					   consonant(s[len-1]) &&
 					   (!kanjipat) &&
 					   (dict->entry[i].word[0] & 0x80)){
 						UCHAR wordbuf[MAXWORDLEN];
@@ -686,28 +728,42 @@ printf("okurigana == pat=[%s]\n",pat);
 						de.word = wordbuf;
 						de.pat = pat;
 						de.context = NULL;
-						addcand(&de);
+						addcand_ctx(ctx,&de);
 					}
 				}
 			}
 		}
 	}
 
-	if(ncands+3 < MAXCANDS){
+	if(ctx->ncands+3 < MAXCANDS){
 		Roma2Kana(pat,kana,rktable);
 		de.pat = pat;
 		de.word = kana;
 		de.context = NULL;
-		addcand(&de);
+		addcand_ctx(ctx,&de);
 		for(s=kana;*s;s+=2){
 			if(*s == 0xa4) *s = 0xa5;
 		}
-		addcand(&de);
+		addcand_ctx(ctx,&de);
 		de.word = pat;
-		addcand(&de);
+		addcand_ctx(ctx,&de);
 	}
 
-	return ncands;
+	return ctx->ncands;
+}
+
+//
+//	Word search (legacy entry point: default context, sequential)
+//
+POBOX_INT pobox_search(UCHAR *pat)
+{
+	return search_impl(&default_ctx,pat,1);
+}
+
+POBOX_INT pobox_search_ctx(PoBoxSearchContext *ctx, UCHAR *pat)
+{
+	if(ctx == NULL) return 0;
+	return search_impl(ctx,pat,1);
 }
 
 //
@@ -716,10 +772,17 @@ printf("okurigana == pat=[%s]\n",pat);
 POBOX_INT pobox_getcands(UCHAR **candidates,
         UCHAR **patterns, POBOX_INT first, POBOX_INT n)
 {
+	return pobox_searchctx_getcands(&default_ctx,candidates,patterns,first,n);
+}
+
+POBOX_INT pobox_searchctx_getcands(PoBoxSearchContext *ctx,
+	UCHAR **candidates, UCHAR **patterns, POBOX_INT first, POBOX_INT n)
+{
 	int i;
-	for(i=0;i< n && first+i < ncands;i++){
-		candidates[i] = cands[first+i];
-		patterns[i] = candspat[first+i];
+	if(ctx == NULL) return 0;
+	for(i=0;i< n && first+i < ctx->ncands;i++){
+		candidates[i] = ctx->cands[first+i];
+		patterns[i] = ctx->candspat[first+i];
 	}
 	return i;
 }
@@ -729,32 +792,43 @@ POBOX_INT pobox_getcands(UCHAR **candidates,
 //
 void pobox_context(UCHAR *c, POBOX_INT contextlen)
 {
-	strncpy(context,c,contextlen);
-	context[contextlen] = '\0';
+	pobox_searchctx_context(&default_ctx,c,contextlen);
+}
+
+void pobox_searchctx_context(PoBoxSearchContext *ctx, UCHAR *c, POBOX_INT contextlen)
+{
+	if(ctx == NULL) return;
+	strncpy(ctx->context,c,contextlen);
+	ctx->context[contextlen] = '\0';
 }
 
 //
 // 候補学習を指令
 //
 void pobox_select(POBOX_INT selindex)
-// このAPIでは辞書を指定していない... 最初の辞書を確定する?
+{
+	pobox_searchctx_select(&default_ctx,selindex);
+}
+
+// Specify the selected word / learning processing.
+// (This API does not name a dictionary; the first dictionary is used.)
+void pobox_searchctx_select(PoBoxSearchContext *ctx, POBOX_INT selindex)
 {
 	UCHAR *p,*w;
 	int i;
 	Dict *dict;
 
-	if(selindex >= ncands) return;
+	if(ctx == NULL) return;
+	if(selindex >= ctx->ncands) return;
 
-	w = cands[selindex];
-	p = candspat[selindex];
-//printf("pobox_select(%d), %s, %p\n",selindex,w,p);
+	w = ctx->cands[selindex];
+	p = ctx->candspat[selindex];
 
 	for(i=0;i<ndictionaries;i++){
 		dict = &(dictionaries[i]);
 		if(dict->poboxdict->type == POBOXDICT_STANDARD){
-//printf("Standard dic\n");
 			pobox_regword(dict->poboxdict,w,p,NULL);
-			pobox_regword(dict->poboxdict,w,p,context);
+			pobox_regword(dict->poboxdict,w,p,ctx->context);
 		}
 		return;
 	}

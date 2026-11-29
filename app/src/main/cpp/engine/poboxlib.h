@@ -63,4 +63,25 @@ void pobox_searchmode(POBOX_INT mode);
 void pobox_context(unsigned char *context, POBOX_INT contextlen);
 // 選択単語の指定 / 単語学習処理
 void pobox_select(POBOX_INT selindex);
+
+//
+//	Search contexts (parallel-search branch, Phase 1).
+//	A PoBoxSearchContext carries everything pobox_search() used
+//	to keep in file-static variables: the candidate list, the
+//	search mode, the context string and the asearch pattern
+//	state.  The legacy entry points above run on a built-in
+//	default context, so existing callers are unaffected.
+//	Dictionary registration and learning (pobox_regword,
+//	pobox_select, ...) stay single-threaded; contexts only
+//	make the search itself reentrant.
+//
+typedef struct PoBoxSearchContext PoBoxSearchContext;
+PoBoxSearchContext *pobox_searchctx_new(void);
+void pobox_searchctx_free(PoBoxSearchContext *ctx);
+void pobox_searchctx_searchmode(PoBoxSearchContext *ctx, POBOX_INT mode);
+void pobox_searchctx_context(PoBoxSearchContext *ctx, unsigned char *context, POBOX_INT contextlen);
+POBOX_INT pobox_search_ctx(PoBoxSearchContext *ctx, unsigned char *pattern);
+POBOX_INT pobox_searchctx_getcands(PoBoxSearchContext *ctx,
+	unsigned char **cands, unsigned char **patterns, POBOX_INT first, POBOX_INT n);
+void pobox_searchctx_select(PoBoxSearchContext *ctx, POBOX_INT selindex);
 #endif
