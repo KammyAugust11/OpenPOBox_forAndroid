@@ -30,12 +30,16 @@ void asearch_makepat_st(AsearchState *st, unsigned char *pat, int m)
 			st->epsilon |= mask;
 		}
 		else if (*pat == '\003'){
-			for(pat++;*pat != '\004';pat++){
+			// A character class runs up to its closing \004.
+			// An unclosed one ends with the pattern (the loop
+			// used to run past the terminator looking for it).
+			for(pat++;*pat && *pat != '\004';pat++){
 				st->shiftpat[*pat] |= mask;
 				if(isupper(*pat)) st->shiftpat[tolower(*pat)] |= mask;
 				if(islower(*pat)) st->shiftpat[toupper(*pat)] |= mask;
 			}
 			mask >>= 1;
+			if(!*pat) break;
 		}
 		else {
 			st->shiftpat[*pat] |= mask;

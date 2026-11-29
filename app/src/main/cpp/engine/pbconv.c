@@ -42,6 +42,7 @@
 #include <math.h>
 #include "romakana.h"
 #include "poboxlib.h"
+#include "pblex.h"
 #include "pbconv.h"
 
 extern int pobox_euc_to_utf8(unsigned char *in, unsigned char *out, int outcap);
@@ -86,13 +87,38 @@ typedef unsigned char UC;
 #define IS_FORBIDDEN(t)	((t) < -1.0e8f)
 #define PRED_RANK_LIMIT	8000	// frequency-ordered part of the dictionary
 
+//
+//	Cost model with the conversion lexicon (pblex) loaded.  Costs
+//	are the lexicon's: -500 * ln(probability), so 700 more means
+//	four times rarer.  A path costs the sum of its words plus the
+//	connection cost of every adjacent pair of word classes.
+//
+#define LX_UNKNOWN	9000.0f	// a syllable left as typed
+#define LX_TAIL		1500.0f	// kana before an unfinished syllable
+#define LX_SYMBOL	500.0f	// punctuation, a non-kana character
+#define LX_LEARN_LONG	300.0f	// cost of the most recently learned word,
+#define LX_LEARN_TWO	1000.0f	// ... of one that is two syllables long,
+#define LX_LEARN_ONE	2000.0f	// ... and of a single syllable
+#define LX_LEARN_STEP	250.0f	// ... rising with ln(position)
+#define LX_PAIR		1500.0f	// discount of a learned (previous -> word)
+#define LX_NEWWORD	800.0f	// surcharge of a learned word the lexicon lacks
+#define LX_EXTRA	7000.0f	// a POBox dictionary word the lexicon lacks
+#define LX_EXTRA_ASCII	2500.0f	// ... written in Latin letters
+#define LX_WHOLE_MARGIN	3000.0f	// alternatives this close to the best are shown
+#define LX_LEAD_MARGIN	1500.0f	// see pbconv_leads()
+#define LX_BEAM		16000.0f	// paths this far behind the best are dropped
+#define LX_PRED_KEYS	3000	// keys looked at for the predictive cost
+#define LX_SPAN_HEAD	40	// lexicon words kept per span at the start
+#define LX_SPAN		20	// ... and elsewhere
+#define LX_SPAN_EXTRA	4	// POBox-only words kept per span
+
 #define KBEST		5	// paths kept per node
 #define MAXSPAN		16	// longest word, in syllables
 #define MAXKEY		120	// longest reading key, in bytes
 #define BI_SIZE		2048	// built-in word table: a power of two,
 				// well above the list sizes
 #define MAXUNITS	PBCONV_MAXROMA
-#define MAXWHOLE	3	// whole-sentence candidates returned
+#define MAXWHOLE	4	// whole-sentence candidates returned
 #define MAXHEADS	24	// first-segment candidates returned
 #define SPAN_CAP_HEAD	30	// words kept per span at the start
 #define SPAN_CAP	12	// ... and elsewhere
@@ -218,6 +244,10 @@ static int rk_track(const UC *r, int len, Unit *u, int maxu)
 			unit_set(&u[n++], HIRA_N, 1, i, 1); i += 1;
 		}
 		else if(c != 0 && in_set(cons_y, c) && c == c1){
+			unit_set(&u[n++], HIRA_TSU, 1, i, 1); i += 1;
+		}
+		else if(c == 't' && c1 == 'c' && c2 == 'h'){
+			// Hepburn "tch" (metcha, itchi): a small tsu.
 			unit_set(&u[n++], HIRA_TSU, 1, i, 1); i += 1;
 		}
 		else if(c == 'n' && c1 == '\''){
@@ -621,6 +651,8 @@ typedef struct {
 	UC verbal;		// ending that attaches to an inflected form
 	UC plain;		// plain dictionary word (no okurigana tail, no context)
 	UC bare;		// COST_BARE already applied
+	unsigned short lid, rid;	// lexicon class ids (lexicon model only)
+	float base;		// cost before any learning discount
 	const UC *ctx;		// required end of the previous text, or NULL
 	UC *surf;
 	int nextend;		// next node ending at the same position
@@ -917,6 +949,243 @@ static void lattice_build(int end, int complete, int *startfirst)
 	startfirst[end] = nnodes;
 }
 
+static int ends_with(const UC *text, int tlen, const UC *suffix);
+
+/////////////////////////////////////////////////////////////////
+//
+//	Lattice with the conversion lexicon
+//
+//	Used instead of lattice_build() when pblex.bin is loaded.
+//	Every lexicon word whose reading matches a stretch of
+//	syllables becomes a node carrying the word's cost and class
+//	ids; trans_cost() then charges the connection cost between
+//	neighbours.  The lexicon lists inflected forms as words, so
+//	the okurigana machinery of the simple model is not needed.
+//	The POBox dictionaries still take part:
+//	  - the learning dictionary makes the words the user picked
+//	    cheaper (and adds the ones the lexicon does not have),
+//	  - the bundled dictionary contributes the words the lexicon
+//	    lacks (modern words, English words), as plain nouns.
+//
+/////////////////////////////////////////////////////////////////
+
+static int lexmode = 0;		// the current lattice uses the lexicon model
+static int lat_complete = 0;	// ... and covers a complete reading
+static int bos_rid = 0;		// class the sentence start connects from
+
+// Kana codes of a syllable (one or two kana); 0 when it holds
+// anything the lexicon has no code for.
+static int unit_codes(const Unit *u, UC *codes)
+{
+	int i, n = 0;
+	if(!u->kana || u->klen == 0 || u->klen % 3 != 0 || u->klen > 6) return 0;
+	for(i=0;i<u->klen;i+=3){
+		int c = pblex_kana_code(u->k + i);
+		if(c == 0) return 0;
+		codes[n++] = (UC)c;
+	}
+	return n;
+}
+
+// Add a node of the lexicon model, or lower the cost of an
+// identical one (same span, text, classes and context).
+// Returns its index, -1 when out of memory.
+static int lex_node_add(int from, int s, int e, const UC *word, const UC *ctx,
+	float cost, int lid, int rid, int cls, int learn)
+{
+	Node *n;
+	int i, wl = strlen((char*)word);
+	for(i=from;i<nnodes;i++){
+		n = &nodes[i];
+		if(n->e != e || n->lid != lid || n->rid != rid) continue;
+		if((n->ctx == NULL) != (ctx == NULL)) continue;
+		if(ctx && strcmp((char*)n->ctx, (char*)ctx) != 0) continue;
+		if(strcmp((char*)n->surf, (char*)word) != 0) continue;
+		if(cost < n->cost){
+			n->cost = cost;
+			n->cls = cls;
+			n->learn = learn;
+		}
+		return i;
+	}
+	n = node_new();
+	if(n == NULL) return -1;
+	n->surf = (UC*)malloc(wl + 1);
+	if(n->surf == NULL){ nnodes--; return -1; }
+	memcpy(n->surf, word, wl + 1);
+	n->s = s; n->e = e;
+	n->cost = n->base = cost;
+	n->lid = lid; n->rid = rid;
+	n->cls = cls;
+	n->learn = learn;
+	n->ctx = ctx;
+	return nnodes - 1;
+}
+
+// The learning dictionary's say on span [s,e) with kana key
+// key[0..kl).  A learned word costs what its position in the
+// learning dictionary says (most recent first) instead of its
+// lexicon cost, when that is less: among words with the same
+// reading, the one picked last is then always the cheapest -
+// the property that makes learning feel like learning.  Short
+// words are learned more weakly: a one-syllable word that
+// became nearly free would be found inside every other word.
+// A learned pair (previous word -> word) is cheaper still.
+static void lex_add_learned(int from, int s, int e, const UC *key, int kl)
+{
+	Index *x = &idx[0];
+	unsigned int h = key_hash(key, kl);
+	int i;
+	if(pobox_internal_ndicts() < 1 || !x->built || x->n == 0) return;
+	for(i=x->bucket[h & (x->nbucket - 1)]; i>=0; i=x->next[i]){
+		const UC *pat, *word, *ctx;
+		int match[8], nmatch = 0, m, j;
+		float learned;
+		if(x->klen[i] != kl || memcmp(x->keys + x->koff[i], key, kl) != 0)
+			continue;
+		if(pobox_internal_entry(0, x->ent[i], &pat, &word, &ctx) < 0)
+			continue;
+		if(ctx && !*ctx) ctx = NULL;
+		learned = (e - s >= 3 ? LX_LEARN_LONG :
+			e - s == 2 ? LX_LEARN_TWO : LX_LEARN_ONE) +
+			LX_LEARN_STEP * (float)log(1.0 + x->ent[i]);
+		// The plain nodes for this word (one per class the
+		// lexicon lists it under).
+		for(j=from;j<nnodes && nmatch<8;j++){
+			Node *n = &nodes[j];
+			if(n->e != e || n->ctx || n->cls != CLS_CONTENT) continue;
+			if(strcmp((char*)n->surf, (char*)word) != 0) continue;
+			match[nmatch++] = j;
+		}
+		if(nmatch == 0){
+			// Not a lexicon word: a noun of the user's own.
+			float c = learned + LX_NEWWORD - (ctx ? LX_PAIR : 0);
+			lex_node_add(from, s, e, word, ctx, c < 0 ? 0 : c,
+				PBLEX_ID_NOUN, PBLEX_ID_NOUN, CLS_CONTENT, 1);
+			continue;
+		}
+		for(m=0;m<nmatch;m++){
+			// (Copied out: adding a node may move the array.)
+			float base = nodes[match[m]].base;
+			int lid = nodes[match[m]].lid, rid = nodes[match[m]].rid;
+			float c = (learned < base ? learned : base) - (ctx ? LX_PAIR : 0);
+			if(c < 0) c = 0;
+			if(ctx){
+				j = lex_node_add(from, s, e, word, ctx, c, lid, rid,
+					CLS_CONTENT, 1);
+				if(j >= 0) nodes[j].base = base;
+			} else if(c < nodes[match[m]].cost){
+				nodes[match[m]].cost = c;
+			}
+		}
+	}
+}
+
+// Words of the bundled POBox dictionary that the lexicon does
+// not have for this reading (modern words, English words).
+// Only from the part past PRED_RANK_LIMIT: the front of that
+// dictionary is a frequency list full of phrase fragments
+// ("tsukaikata" -> the first half of the word), which the
+// lexicon replaces altogether.
+static void lex_add_extras(int from, int s, int e, const UC *key, int kl)
+{
+	int d, nd = pobox_internal_ndicts(), added = 0;
+	unsigned int h = key_hash(key, kl);
+	if(nd > MAXDICT) nd = MAXDICT;
+	for(d=1;d<nd;d++){
+		Index *x = &idx[d];
+		int i;
+		if(!x->built || x->n == 0) continue;
+		for(i=x->bucket[h & (x->nbucket - 1)]; i>=0 && added<LX_SPAN_EXTRA; i=x->next[i]){
+			const UC *pat, *word, *ctx;
+			float cost;
+			int j;
+			if(x->klen[i] != kl || memcmp(x->keys + x->koff[i], key, kl) != 0)
+				continue;
+			if(pobox_internal_entry(d, x->ent[i], &pat, &word, &ctx) < 0)
+				continue;
+			if(x->ent[i] < PRED_RANK_LIMIT) continue;
+			if((ctx && *ctx) || all_hiragana(word)) continue;
+			for(j=from;j<nnodes;j++)
+				if(nodes[j].e == e && strcmp((char*)nodes[j].surf, (char*)word) == 0)
+					break;
+			if(j < nnodes) continue;
+			cost = LX_EXTRA;
+			if(word[0] < 0x80) cost += LX_EXTRA_ASCII;
+			lex_node_add(from, s, e, word, NULL, cost,
+				PBLEX_ID_NOUN, PBLEX_ID_NOUN, CLS_CONTENT, 1);
+			added++;
+		}
+	}
+}
+
+// Build the nodes over syllables [0, end), lexicon model.
+static void lex_build(int end, int complete, int *startfirst)
+{
+	int s, e;
+	for(s=0;s<end;s++){
+		UC key[MAXKEY + 8], codes[2 * MAXSPAN + 4], ucodes[4];
+		UC word[256];
+		PbLexRange range;
+		int kl = 0, nc = 0, alive = 1, from = nnodes;
+		startfirst[s] = from;
+		// Fallback: the syllable as typed.  Punctuation and
+		// characters that are not kana pass through as
+		// themselves; a kana syllable no word covers is
+		// expensive - except just before an unfinished
+		// syllable, where the kana are most likely the start of
+		// a word still being typed.
+		if(!units[s].kana || unit_codes(&units[s], ucodes) == 0)
+			lex_node_add(from, s, s+1, units[s].k, NULL, LX_SYMBOL,
+				0, 0, CLS_RAW, 0);
+		else
+			lex_node_add(from, s, s+1, units[s].k, NULL,
+				(!complete && s >= end - TAIL_SYLLABLES) ? LX_TAIL : LX_UNKNOWN,
+				PBLEX_ID_NOUN, PBLEX_ID_NOUN, CLS_UNKNOWN, 0);
+		if(!units[s].kana) continue;
+		pblex_range_all(&range);
+		for(e=s+1; e<=end && e-s<=MAXSPAN; e++){
+			unsigned int first, count, i;
+			int n, c;
+			if(!units[e-1].kana) break;
+			if(kl + units[e-1].klen + 2 > MAXKEY) break;
+			memcpy(key+kl, units[e-1].k, units[e-1].klen);
+			kl += units[e-1].klen;
+			key[kl] = '\0';
+			n = alive ? unit_codes(&units[e-1], ucodes) : 0;
+			if(n == 0) alive = 0;
+			for(c=0;alive && c<n;c++){
+				codes[nc++] = ucodes[c];
+				if(!pblex_range_step(&range, ucodes[c])) alive = 0;
+			}
+			if(alive && pblex_range_exact(&range, &first, &count)){
+				unsigned int cap = s == 0 ? LX_SPAN_HEAD : LX_SPAN;
+				if(count > cap) count = cap;	// cheapest first
+				for(i=0;i<count;i++){
+					if(pblex_ent_word(first + i, codes, nc, word, sizeof(word)) <= 0)
+						continue;
+					lex_node_add(from, s, e, word, NULL,
+						(float)pblex_ent_cost(first + i),
+						pblex_ent_lid(first + i), pblex_ent_rid(first + i),
+						CLS_CONTENT, 1);
+				}
+			}
+			lex_add_learned(from, s, e, key, kl);
+			if(e - s >= 2) lex_add_extras(from, s, e, key, kl);
+			// (No early exit when the lexicon range runs dry:
+			// the POBox dictionaries may still hold longer
+			// readings.)
+		}
+	}
+	startfirst[end] = nnodes;
+}
+
+// Cost of ending the sentence after n.
+static float lex_eos(const Node *n)
+{
+	return (float)pblex_conn(n->rid, 0);
+}
+
 static int ends_with(const UC *text, int tlen, const UC *suffix)
 {
 	int sl = strlen((char*)suffix);
@@ -937,6 +1206,10 @@ static float trans_cost(const Node *prev, const Node *cur)
 			if(!ends_with(bos_context, bos_clen, cur->ctx))
 				return FORBIDDEN;
 		}
+	}
+	if(lexmode){
+		// The lexicon's connection cost is the whole grammar.
+		return (float)pblex_conn(prev ? prev->rid : bos_rid, cur->lid);
 	}
 	if(prev == NULL){
 		// A particle or an ending does not open a sentence -
@@ -983,8 +1256,13 @@ static void path_insert(Node *n, float cost, int bp, int bk)
 // Forward pass: the KBEST cheapest paths to every node.
 static void lattice_forward(int end, int *startfirst, int *endhead)
 {
+	// Cheapest path cost reaching each position.  Every node
+	// ending at s is complete before any node starting at s is
+	// processed (nodes are in order of start position).
+	static float reach[MAXUNITS + 2];
+	static UC reached[MAXUNITS + 2];
 	int s, i, k;
-	for(s=0;s<=end;s++) endhead[s] = -1;
+	for(s=0;s<=end;s++){ endhead[s] = -1; reached[s] = 0; reach[s] = 0; }
 	for(s=0;s<end;s++){
 		for(i=startfirst[s];i<startfirst[s+1];i++){
 			Node *n = &nodes[i];
@@ -994,15 +1272,29 @@ static void lattice_forward(int end, int *startfirst, int *endhead)
 			} else {
 				int m;
 				for(m=endhead[s]; m>=0; m=nodes[m].nextend){
-					float t = trans_cost(&nodes[m], n);
+					float t;
+					// Beam (lexicon model): a path far behind the
+					// best one reaching this point cannot win.
+					if(lexmode && nodes[m].best[0] > reach[s] + LX_BEAM)
+						continue;
+					t = trans_cost(&nodes[m], n);
 					if(IS_FORBIDDEN(t)) continue;
-					for(k=0;k<nodes[m].nbest;k++)
-						path_insert(n, nodes[m].best[k] + t + n->cost, m, k);
+					for(k=0;k<nodes[m].nbest;k++){
+						float c = nodes[m].best[k] + t + n->cost;
+						// Paths of m are sorted: once one is too
+						// expensive to enter, the rest are too.
+						if(n->nbest >= KBEST && c > n->best[KBEST-1]) break;
+						path_insert(n, c, m, k);
+					}
 				}
 			}
 			if(n->nbest > 0){
 				n->nextend = endhead[n->e];
 				endhead[n->e] = i;
+				if(!reached[n->e] || n->best[0] < reach[n->e]){
+					reach[n->e] = n->best[0];
+					reached[n->e] = 1;
+				}
 			}
 		}
 	}
@@ -1016,7 +1308,10 @@ static void lattice_backward(int end, int *startfirst)
 		Node *n = &nodes[i];
 		float best = 0;
 		int found = 0;
-		if(n->e >= end){ n->bw = n->cost; continue; }
+		if(n->e >= end){
+			n->bw = n->cost + ((lexmode && lat_complete) ? lex_eos(n) : 0);
+			continue;
+		}
 		for(m=startfirst[n->e]; m<startfirst[n->e+1]; m++){
 			float t = trans_cost(n, &nodes[m]);
 			if(IS_FORBIDDEN(t) || IS_FORBIDDEN(nodes[m].bw)) continue;
@@ -1043,6 +1338,7 @@ typedef struct {
 	UC *word;
 	int kind;
 	int consumed;
+	int rid;	// class id of its last word (-1 = unknown)
 	int nseg;
 	Seg *seg;
 } Cand;
@@ -1079,10 +1375,18 @@ static int roma_offset(int unit)
 static UC *segment_reading(int s, int e)
 {
 	int a = roma_offset(s), b = roma_offset(e), len = b - a, changed = 1;
-	UC *r = (UC*)malloc(len + 1);
+	UC *r = (UC*)malloc(len + 4);
 	if(r == NULL) return NULL;
 	memcpy(r, romabuf + a, len);
 	r[len] = '\0';
+	// A segment that ends in a small tsu ends in the first letter
+	// of a doubled consonant ("fut|te"), which on its own does
+	// not read as that kana.  Spell it out ("fuxtu"), so the
+	// reading converts back to the segment's kana and the learned
+	// word is found again.
+	if(e > s && e <= nunits && units[e-1].kana && units[e-1].rlen == 1 &&
+	   len >= 1 && strcmp((char*)units[e-1].k, HIRA_TSU) == 0)
+		strcpy((char*)r + len - 1, "xtu");
 	while(changed){
 		int i = 0, o = 0;
 		changed = 0;
@@ -1142,7 +1446,13 @@ static int cand_from_path(Cand *c, int node, int k, int kind)
 		}
 		c->seg[c->nseg].word = w;
 		c->seg[c->nseg].reading = segment_reading(s, e);
-		c->seg[c->nseg].learn = nd->learn;
+		// A function word written in kana (a particle, an ending)
+		// has nothing to learn: it is its own reading, and as an
+		// entry of the learning dictionary it would only crowd
+		// the predictions with fragments.
+		c->seg[c->nseg].learn = nd->learn &&
+			!(lexmode && all_hiragana(w) &&
+			  (pblex_id_flags(nd->lid) & PBLEX_ID_FUNCTION));
 		total += strlen((char*)w);
 		c->nseg++;
 	}
@@ -1156,6 +1466,8 @@ static int cand_from_path(Cand *c, int node, int k, int kind)
 	c->word[o] = '\0';
 	c->kind = kind;
 	c->consumed = roma_offset(nodes[node].e);
+	// Text left as typed says nothing about what may follow.
+	c->rid = (lexmode && nodes[node].cls == CLS_CONTENT) ? nodes[node].rid : -1;
 	return 0;
 }
 
@@ -1205,6 +1517,27 @@ static float prediction_cost(const UC *key, int kl)
 	return best;
 }
 
+// The same question for the lexicon model: the cheapest word
+// (learned or lexicon) whose reading starts with syllables
+// [0,end) and goes on, as the cost of a one-word sentence.
+static float lex_prediction_cost(int end)
+{
+	PbLexRange range;
+	UC codes[4];
+	float best = -1;
+	int i, c, n, lc;
+	pblex_range_all(&range);
+	for(i=0;i<end;i++){
+		n = unit_codes(&units[i], codes);
+		if(n == 0) return -1;
+		for(c=0;c<n;c++)
+			if(!pblex_range_step(&range, codes[c])) return -1;
+	}
+	lc = pblex_range_longer_cost(&range, LX_PRED_KEYS);
+	if(lc >= 0) best = (float)lc;
+	return best;
+}
+
 typedef struct { float cost; int node; int k; } PathRef;
 
 static int pathref_cmp(const void *a, const void *b)
@@ -1218,13 +1551,13 @@ static int pathref_cmp(const void *a, const void *b)
 	return ((const PathRef*)a)->k - ((const PathRef*)b)->k;
 }
 
-int pbconv_convert(const UC *roma, const UC *context)
+int pbconv_convert(const UC *roma, const UC *context, int context_rid)
 {
 	static int startfirst[MAXUNITS + 2];
 	static int endhead[MAXUNITS + 2];
 	static UC kanakey[MAXUNITS * 8 + 1];
 	PathRef *refs;
-	int end, i, k, nrefs = 0, complete, kl = 0, nwhole = 0;
+	int end, i, k, nrefs = 0, complete, kl = 0, nwhole = 0, plainbest = 0;
 	float bestwhole = -1;
 
 	cands_clear();
@@ -1253,7 +1586,14 @@ int pbconv_convert(const UC *roma, const UC *context)
 	for(i=0;i<end;i++) if(units[i].kana) break;
 	if(i >= end) return 0;
 
-	lattice_build(end, complete, startfirst);
+	lexmode = pblex_ready();
+	lat_complete = complete;
+	// With text committed just before, the reading continues it:
+	// connect from that word's class instead of a sentence start.
+	bos_rid = (lexmode && bos_clen > 0 && context_rid > 0 &&
+		context_rid < pblex_dim()) ? context_rid : 0;
+	if(lexmode) lex_build(end, complete, startfirst);
+	else lattice_build(end, complete, startfirst);
 	lattice_forward(end, startfirst, endhead);
 	lattice_backward(end, startfirst);
 
@@ -1268,7 +1608,8 @@ int pbconv_convert(const UC *roma, const UC *context)
 	if(refs == NULL) return 0;
 	for(i=endhead[end]; i>=0; i=nodes[i].nextend){
 		for(k=0;k<nodes[i].nbest;k++){
-			refs[nrefs].cost = nodes[i].best[k];
+			refs[nrefs].cost = nodes[i].best[k] +
+				((lexmode && complete) ? lex_eos(&nodes[i]) : 0);
 			refs[nrefs].node = i;
 			refs[nrefs].k = k;
 			nrefs++;
@@ -1281,7 +1622,11 @@ int pbconv_convert(const UC *roma, const UC *context)
 	for(i=0;complete && i<nrefs && nwhole < MAXWHOLE;i++){
 		Cand c;
 		int s, learnable = 0;
-		if(bestwhole >= 0 && refs[i].cost > bestwhole + WHOLE_MARGIN) break;
+		// The margin is measured from the cheapest path, whether
+		// or not that one ends up being offered.
+		if(bestwhole < 0) bestwhole = refs[i].cost;
+		if(refs[i].cost > bestwhole +
+		   (lexmode ? LX_WHOLE_MARGIN : WHOLE_MARGIN)) break;
 		if(cand_from_path(&c, refs[i].node, refs[i].k, PBCONV_WHOLE) < 0){
 			cand_drop(&c);
 			continue;
@@ -1290,10 +1635,12 @@ int pbconv_convert(const UC *roma, const UC *context)
 		// reading in kana, which the caller offers anyway.
 		for(s=0;s<c.nseg;s++) if(c.seg[s].learn) learnable = 1;
 		if(!learnable || cand_exists(c.word, c.consumed)){
+			// The best reading of the input is the input itself
+			// (kana): what follows are lesser alternatives.
+			if(!learnable && i == 0) plainbest = 1;
 			cand_drop(&c);
 			continue;
 		}
-		if(bestwhole < 0) bestwhole = refs[i].cost;
 		cands[ncands++] = c;
 		nwhole++;
 	}
@@ -1304,9 +1651,14 @@ int pbconv_convert(const UC *roma, const UC *context)
 	// input is clearly cheaper than the best conversion of the
 	// input as it stands ("arigato": the prediction ARIGATOU
 	// beats any conversion of the four kana).
-	if(complete && bestwhole >= 0){
-		float pred = prediction_cost(kanakey, kl);
-		conv_leads = (pred < 0 || bestwhole <= pred + LEAD_MARGIN);
+	if(complete && nwhole > 0 && !plainbest){
+		if(lexmode){
+			float pred = lex_prediction_cost(end);
+			conv_leads = (pred < 0 || bestwhole <= pred + LX_LEAD_MARGIN);
+		} else {
+			float pred = prediction_cost(kanakey, kl);
+			conv_leads = (pred < 0 || bestwhole <= pred + LEAD_MARGIN);
+		}
 	}
 
 	// Heads: every word that can start the reading, ordered by
@@ -1368,6 +1720,11 @@ int pbconv_cand_consumed(int i)
 	return (i >= 0 && i < ncands) ? cands[i].consumed : 0;
 }
 
+int pbconv_cand_rid(int i)
+{
+	return (i >= 0 && i < ncands) ? cands[i].rid : -1;
+}
+
 int pbconv_cand_nsegs(int i)
 {
 	return (i >= 0 && i < ncands) ? cands[i].nseg : 0;
@@ -1389,4 +1746,183 @@ int pbconv_seg_learnable(int i, int s)
 {
 	if(i < 0 || i >= ncands || s < 0 || s >= cands[i].nseg) return 0;
 	return cands[i].seg[s].learn;
+}
+
+/////////////////////////////////////////////////////////////////
+//
+//	Conversion lexicon
+//
+/////////////////////////////////////////////////////////////////
+
+int pbconv_open_lexicon(const char *path)
+{
+	return pblex_open(path);
+}
+
+int pbconv_lexicon_entries(void)
+{
+	return pblex_ready() ? (int)pblex_nentries() : -1;
+}
+
+// Class id of word, read as roma (romaji; NULL or empty: the
+// word is taken as its own reading, which only works for kana).
+// -1 when it cannot be told.
+int pbconv_word_rid(const UC *word, const UC *roma)
+{
+	static Unit wunits[PBLEX_MAXKEY + 2];
+	UC buf[2 * PBLEX_MAXKEY + 2], codes[PBLEX_MAXKEY + 2], surf[256];
+	PbLexRange range;
+	unsigned int first, count, i;
+	int n = 0, len, u, nu;
+
+	if(!pblex_ready() || word == NULL || !*word) return -1;
+	if(roma && *roma){
+		len = strlen((char*)roma);
+		if(len > 2 * PBLEX_MAXKEY) return -1;
+		rk_init();
+		if(!rk_ready) return -1;
+		lower_copy(buf, roma, len);
+		nu = rk_track(buf, len, wunits, PBLEX_MAXKEY);
+		if(nu <= 0) return -1;
+		for(u=0;u<nu;u++){
+			UC uc[4];
+			int k, c = unit_codes(&wunits[u], uc);
+			if(c == 0 || n + c > PBLEX_MAXKEY) return -1;
+			for(k=0;k<c;k++) codes[n++] = uc[k];
+		}
+	} else {
+		len = strlen((char*)word);
+		if(len % 3 != 0 || len > 3 * PBLEX_MAXKEY) return -1;
+		for(u=0;u<len;u+=3){
+			int c = pblex_kana_code(word + u);
+			if(c == 0) return -1;
+			codes[n++] = (UC)c;
+		}
+	}
+	pblex_range_all(&range);
+	for(u=0;u<n;u++)
+		if(!pblex_range_step(&range, codes[u])) break;
+	if(u == n && pblex_range_exact(&range, &first, &count)){
+		// Entries are sorted by cost: the first one written
+		// this way is its most common use.
+		for(i=0;i<count;i++){
+			if(pblex_ent_word(first + i, codes, n, surf, sizeof(surf)) <= 0)
+				continue;
+			if(strcmp((char*)surf, (char*)word) == 0)
+				return pblex_ent_rid(first + i);
+		}
+	}
+	// A word with a reading that the lexicon does not know (a
+	// learned word, a POBox dictionary word): a plain noun, as
+	// the conversion treats it.  Kana alone could be anything.
+	if(roma && *roma && !all_hiragana(word) && (word[0] & 0x80))
+		return PBLEX_ID_NOUN;
+	return -1;
+}
+
+/////////////////////////////////////////////////////////////////
+//
+//	Next-word candidates
+//
+//	What to offer right after a commit, before anything is
+//	typed.  POBox answers this with an empty-pattern search,
+//	which returns the learned (previous word -> word) pairs and
+//	then simply the head of the dictionary - the same unrelated
+//	words after every commit.  The list built here holds only
+//	candidates that have a reason to be there:
+//	  1. words the user chose after this very word before
+//	     (learned pairs, most recent first),
+//	  2. set continuations of the committed text
+//	     (lexicon zero-query rules: arigatou -> gozaimasu),
+//	  3. the particles and endings most likely to follow a word
+//	     of the committed word's class (lexicon next-word table).
+//	It is empty when none of these applies.
+//
+/////////////////////////////////////////////////////////////////
+
+#define MAXNEXT		24
+#define MAXNEXT_LEARNED	8
+
+typedef struct {
+	UC *word;
+	UC *reading;	// romaji, learned pairs only
+	int rid;
+} NextCand;
+
+static NextCand nexts[MAXNEXT];
+static int nnexts = 0;
+
+static void nexts_clear(void)
+{
+	int i;
+	for(i=0;i<nnexts;i++){ free(nexts[i].word); free(nexts[i].reading); }
+	nnexts = 0;
+}
+
+static void next_add(const UC *word, const UC *reading, int rid)
+{
+	int i;
+	if(nnexts >= MAXNEXT || word == NULL || !*word) return;
+	for(i=0;i<nnexts;i++)
+		if(strcmp((char*)nexts[i].word, (char*)word) == 0) return;
+	nexts[nnexts].word = dup_str(word);
+	if(nexts[nnexts].word == NULL) return;
+	nexts[nnexts].reading = (reading && *reading) ? dup_str(reading) : NULL;
+	nexts[nnexts].rid = rid;
+	nnexts++;
+}
+
+int pbconv_next(const UC *context, const UC *committed, int context_rid)
+{
+	int clen, i, n, rule;
+	nexts_clear();
+	clen = context ? strlen((char*)context) : 0;
+	if(clen > 0 && pobox_internal_ndicts() > 0){
+		// Learned pairs: the learning dictionary is dictionary 0,
+		// most recent first.
+		int nent = pobox_internal_nentries(0), found = 0;
+		for(i=0;i<nent && found<MAXNEXT_LEARNED;i++){
+			const UC *pat, *word, *ctx;
+			if(pobox_internal_entry(0, i, &pat, &word, &ctx) < 0) continue;
+			if(ctx == NULL || !*ctx || pat == NULL || word == NULL) continue;
+			if(!ends_with(context, clen, ctx)) continue;
+			n = nnexts;
+			next_add(word, pat, pbconv_word_rid(word, pat));
+			if(nnexts > n) found++;
+		}
+	}
+	if(pblex_ready()){
+		if(committed && *committed){
+			rule = pblex_zq_find(committed, strlen((char*)committed));
+			n = pblex_zq_count(rule);
+			for(i=0;i<n;i++){
+				const UC *w = pblex_zq_word(rule, i);
+				next_add(w, NULL, pbconv_word_rid(w, NULL));
+			}
+		}
+		if(clen > 0 && context_rid > 0){
+			n = pblex_next_count(context_rid);
+			for(i=0;i<n;i++){
+				int wrid = -1;
+				const UC *w = pblex_next_word(context_rid, i, &wrid);
+				next_add(w, NULL, wrid);
+			}
+		}
+	}
+	return nnexts;
+}
+
+const UC *pbconv_next_word(int i)
+{
+	return (i >= 0 && i < nnexts) ? nexts[i].word : (const UC*)"";
+}
+
+const UC *pbconv_next_reading(int i)
+{
+	return (i >= 0 && i < nnexts && nexts[i].reading) ? nexts[i].reading : (const UC*)"";
+}
+
+int pbconv_next_rid(int i)
+{
+	return (i >= 0 && i < nnexts) ? nexts[i].rid : -1;
 }

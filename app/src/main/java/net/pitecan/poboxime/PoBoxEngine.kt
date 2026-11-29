@@ -106,12 +106,20 @@ object PoBoxEngine {
      * [mainDictFile] is the bundled read-only dictionary
      * (fugodic + postal + modern words); pass null to run with the
      * learning dictionary alone.
+     * [lexiconFile] is the conversion lexicon (pblex.bin: word
+     * and connection costs for [convert] and [nextWords]); pass
+     * null to convert with the simple model.
      */
-    fun init(learnDictFile: File, mainDictFile: File?): Boolean {
+    fun init(
+        learnDictFile: File,
+        mainDictFile: File?,
+        lexiconFile: File? = null
+    ): Boolean {
         if (isInitialized) return true
         isInitialized = nativeInit(
             learnDictFile.absolutePath,
-            mainDictFile?.absolutePath
+            mainDictFile?.absolutePath,
+            lexiconFile?.absolutePath
         )
         if (isInitialized) buildReadingsIndexAsync(learnDictFile, mainDictFile)
         return isInitialized
@@ -127,6 +135,14 @@ object PoBoxEngine {
      */
     fun mainDictEntries(): Int =
         if (isInitialized) nativeMainDictEntries() else -2
+
+    /**
+     * Entries of the conversion lexicon loaded at init, with the
+     * same encoding as [mainDictEntries]: >= 0 loaded, -1 load
+     * failed (conversion runs on the simple model), -2 none.
+     */
+    fun lexiconEntries(): Int =
+        if (isInitialized) nativeLexiconEntries() else -2
 
     /**
      * Build the readings index from the dictionary files on a
@@ -424,6 +440,35 @@ object PoBoxEngine {
     }
 
     /**
+     * Candidates to offer right after a commit, before anything
+     * is typed: words chosen after the committed word before,
+     * set continuations of the committed text (ありがとう ->
+     * ございます), and the particles and endings likely to
+     * follow a word of its kind. Empty when there is nothing
+     * worth offering. This replaces the engine's empty-pattern
+     * search for that purpose, which padded the learned pairs
+     * with the head of the dictionary - the same unrelated
+     * words after every commit.
+     */
+    fun nextWords(): List<String> {
+        if (!isInitialized) return emptyList()
+        val raw = nativeNextWords() ?: return emptyList()
+        return raw.map { String(it, Charsets.UTF_8) }
+    }
+
+    /**
+     * Candidate [index] of the most recent [nextWords] was
+     * committed: it becomes the context, and a learned pair is
+     * learned again unless [learn] is false. Call it BEFORE the
+     * next [nextWords].
+     */
+    fun nextSelect(index: Int, learn: Boolean = true) {
+        if (!isInitialized) return
+        nativeNextSelect(index, learn)
+        clearExactCache()
+    }
+
+    /**
      * The candidates the engine generates for [pattern] without
      * consulting a dictionary (hiragana, katakana, the raw
      * pattern), as (word, pattern) pairs. Used in place of a
@@ -541,8 +586,15 @@ object PoBoxEngine {
         }
     }
 
-    private external fun nativeInit(learnDictPath: String, mainDictPath: String?): Boolean
+    private external fun nativeInit(
+        learnDictPath: String,
+        mainDictPath: String?,
+        lexiconPath: String?
+    ): Boolean
     private external fun nativeMainDictEntries(): Int
+    private external fun nativeLexiconEntries(): Int
+    private external fun nativeNextWords(): Array<ByteArray>?
+    private external fun nativeNextSelect(index: Int, learn: Boolean)
     private external fun nativeSearch(pattern: ByteArray, prefixMode: Boolean): Array<ByteArray>?
     private external fun nativeSelect(index: Int)
     private external fun nativeRegister(word: ByteArray, pattern: ByteArray)

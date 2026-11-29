@@ -322,6 +322,12 @@ Roma2Kana(unsigned char *roma, unsigned char *kana, RomaKana *rktable)
 				StrCat(kana,"\244\303");
 				r++;
 			}
+			else if(*r == 't' && *(r+1) == 'c' && *(r+2) == 'h'){
+				/* Hepburn "tch" (metcha, itchi): a small tsu,
+				   as a doubled consonant is. */
+				StrCat(kana,"\244\303");
+				r++;
+			}
 			else if(*r == 'n' && ! *(r+1)){
 				StrCat(kana,"\244\363");
 				r++;

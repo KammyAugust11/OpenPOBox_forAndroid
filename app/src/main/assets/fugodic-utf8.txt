@@ -81774,8 +81774,6 @@ barizougon	罵詈雑言
 bansankai	晩餐会
 bansoukou	絆創膏
 baiyakuzum	売約済
-ba-jon	dic-tk ME 1.0
-ba-zyon	dic-tk ME 1.0
 baikyaku	売却
 baikyuu	倍旧
 baikokudo	売国奴
