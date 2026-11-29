@@ -66,6 +66,19 @@ object PoBoxEngine {
         if (isInitialized) nativeSelect(index)
     }
 
+    /**
+     * Progressive romaji -> hiragana conversion via the engine's own
+     * Roma2Kana table (the same conversion the engine applies to its
+     * kana candidates). Unconvertible tail characters stay romaji, so
+     * "kan" -> "かん" and "ky" -> "ky". Works before/without init:
+     * the table is independent of the dictionaries.
+     */
+    fun roma2Kana(pattern: String): String {
+        if (pattern.isEmpty()) return ""
+        val raw = nativeRoma2Kana(pattern.toByteArray(EUC_JP)) ?: return pattern
+        return decodeCandidate(raw)
+    }
+
     /** Register [word] with reading [pattern] (romaji) in the learning dict. */
     fun register(word: String, pattern: String) {
         if (!isInitialized) return
@@ -91,5 +104,6 @@ object PoBoxEngine {
     private external fun nativeSearch(pattern: ByteArray, prefixMode: Boolean): Array<ByteArray>?
     private external fun nativeSelect(index: Int)
     private external fun nativeRegister(word: ByteArray, pattern: ByteArray)
+    private external fun nativeRoma2Kana(romaji: ByteArray): ByteArray?
     private external fun nativeClose()
 }

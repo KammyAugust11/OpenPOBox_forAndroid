@@ -29,6 +29,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "engine/poboxlib.h"
+#include "engine/romakana.h"
 
 #define MAXCANDS 100
 
@@ -116,6 +117,35 @@ Java_net_pitecan_poboxime_PoBoxEngine_nativeRegister(JNIEnv *env, jobject thiz,
     if (w && p) pobox_regword(&learndic, w, p, (unsigned char *)"");
     free(w);
     free(p);
+}
+
+/*
+ * Progressive romaji -> kana conversion for the composing display,
+ * using the engine's own Roma2Kana table (romakana_he.c) so the
+ * composing text always matches the kana the engine itself would
+ * offer as candidates.  Unconvertible tail characters are left as
+ * romaji by Roma2Kana, which is exactly the progressive look.
+ *
+ * Roma2Kana copies its input into a fixed 50-byte buffer, so long
+ * inputs are returned unchanged instead of being converted.
+ */
+JNIEXPORT jbyteArray JNICALL
+Java_net_pitecan_poboxime_PoBoxEngine_nativeRoma2Kana(JNIEnv *env, jobject thiz,
+                                                      jbyteArray romaji) {
+    static RomaKana *table = NULL;
+    if (!table) table = InitRomaTable();
+    unsigned char *roma = dup_bytes(env, romaji);
+    if (!roma) return NULL;
+    jsize len = (*env)->GetArrayLength(env, romaji);
+    if (len <= 0 || len > 45 || !table) {
+        jbyteArray out = to_bytes(env, roma);
+        free(roma);
+        return out;
+    }
+    unsigned char kana[256];
+    Roma2Kana(roma, kana, table);
+    free(roma);
+    return to_bytes(env, kana);
 }
 
 JNIEXPORT void JNICALL

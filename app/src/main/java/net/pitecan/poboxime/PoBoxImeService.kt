@@ -74,9 +74,32 @@ class PoBoxImeService: InputMethodService() {
 
 private enum class Surface { LETTERS, NUMPAD, SYMBOLS, KAOMOJI}
 
+/**
+* One row of the candidate strip.
+*
+* [engineIndex] is set when the candidate comes from the most
+* recent engine search: committing it goes through
+* PoBoxEngine.select(), whose index refers to that search's
+* result list (any later search would invalidate it, so the main
+* search always runs LAST when a refresh performs several).
+* [learnPattern] is set for partial candidates produced by an
+* earlier auxiliary search: committing registers the word with
+* that reading instead. Both null means a client-generated form
+* variant (英数カナ), committed without learning.
+*/
+private data class DisplayCandidate(
+val word: String,
+val engineIndex: Int? = null,
+val learnPattern: String? = null
+)
+
 private val composing = StringBuilder()
-private var candidates: List<String> = emptyList()
+private var candidates: List<DisplayCandidate> = emptyList()
 private var currentSurface = Surface.LETTERS
+
+/** false = 予測変換 (prefix/fuzzy), true = 直変換 (exact). */
+private var directMode = false
+private lateinit var modeToggle: TextView
 
 private lateinit var candidateBar: LinearLayout
 private lateinit var candidateScroll: HorizontalScrollView
@@ -105,6 +128,8 @@ private fun dp(value: Int): Int =
 
 override fun onCreate() {
 super.onCreate()
+directMode = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+.getBoolean(PREF_DIRECT_MODE, false)
 // The learning dictionary must live in writable app-private storage.
 // First run: seed it from assets (assets/learndic, UTF-8 conversion
 // is NOT applied yet - see README "Remaining issues"; the seed is
@@ -179,6 +204,27 @@ layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARE
 addView(candidateBar)
 }
 strip.addView(candidateScroll)
+
+// Predictive/direct conversion toggle at the strip's right end,
+// like the original's 直変/予測 switch on the candidate area.
+modeToggle = TextView(this).apply {
+textSize = 12f
+gravity = Gravity.CENTER
+setPadding(dp(10), 0, dp(10), 0)
+layoutParams = LinearLayout.LayoutParams(
+LinearLayout.LayoutParams.WRAP_CONTENT,
+LinearLayout.LayoutParams.MATCH_PARENT
+).apply { setMargins(dp(3), dp(6), dp(6), dp(6))}
+background = GradientDrawable().apply {
+cornerRadius = dp(8).toFloat()
+setColor(COLOR_KEY_BG)
+setStroke(dp(1), COLOR_KEY_STROKE)
+}
+setTextColor(COLOR_TEXT)
+setOnClickListener { toggleDirectMode()}
+}
+updateModeToggle()
+strip.addView(modeToggle)
 root.addView(strip)
 // Hairline divider between the candidate strip and the keys.
 root.addView(View(this).apply {
@@ -619,38 +665,107 @@ currentInputConnection?.commitText(" ", 1)
 }
 
 private fun commitCandidate(index: Int) {
-val word = candidates.getOrNull(index)?: return
-currentInputConnection?.commitText(word, 1)
+val dc = candidates.getOrNull(index)?: return
+currentInputConnection?.commitText(dc.word, 1)
 // Learning: select() registers the word in the learning
 // dictionary (front of the dictionary -> front of the
 // candidates next time). It must be called while the engine's
 // current candidate list is still the one on display, i.e.
 // before the next search - which only happens on the next
-// keystroke, so calling it here is safe.
-PoBoxEngine.select(index)
+// keystroke, so calling it here is safe. Partial candidates
+// (from an auxiliary search) register by word+reading instead;
+// form variants are committed without learning.
+when {
+dc.engineIndex!= null -> PoBoxEngine.select(dc.engineIndex)
+dc.learnPattern!= null -> PoBoxEngine.register(dc.word, dc.learnPattern)
+}
 clearComposing()
 }
 
 // ---- candidate / composing state ------------------------------------
 
+private fun toggleDirectMode() {
+directMode =!directMode
+getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
+.putBoolean(PREF_DIRECT_MODE, directMode).apply()
+updateModeToggle()
+if (composing.isNotEmpty()) refreshCandidates()
+}
+
+private fun updateModeToggle() {
+if (::modeToggle.isInitialized) {
+modeToggle.text = if (directMode) "直変" else "予測"
+}
+}
+
+/** The composing text as shown: romaji converted to kana progressively. */
+private fun displayComposing(): String = PoBoxEngine.roma2Kana(composing.toString())
+
 private fun refreshCandidates() {
-// Prefix/fuzzy search on every keystroke: the strip updates
-// incrementally and candidates exist before the reading is
-// complete (partial readings, consonant-only input included).
-candidates = if (composing.isEmpty()) {
-emptyList()
+// Search on every keystroke: the strip updates incrementally
+// and candidates exist before the reading is complete
+// (partial readings, consonant-only input included).
+if (composing.isEmpty()) {
+candidates = emptyList()
 } else {
-PoBoxEngine.search(composing.toString(), prefixMode = true)
+val pattern = composing.toString()
+val engineWords = PoBoxEngine.search(pattern, prefixMode =!directMode)
+val list = engineWords.mapIndexed { i, w ->
+DisplayCandidate(w, engineIndex = i)
+}.toMutableList()
+// 英数カナ: client-generated form variants of the current
+// input, appended after the engine candidates, deduplicated.
+val seen = engineWords.toMutableSet()
+for (variant in formVariants(pattern)) {
+if (seen.add(variant)) list.add(DisplayCandidate(variant))
+}
+candidates = list
 }
 renderCandidates()
-readingLabel.text = composing.toString()
-currentInputConnection?.setComposingText(composing.toString(), 1)
+val display = displayComposing()
+readingLabel.text = display
+currentInputConnection?.setComposingText(display, 1)
+}
+
+/**
+* Form variants of the current romaji input, POBox Touch 英数カナ
+* style: hiragana, full-width katakana, half-width katakana,
+* full-width ASCII, and the raw romaji. (The engine itself already
+* offers hiragana/katakana/raw in many cases; those are removed
+* by the caller's deduplication.)
+*/
+private fun formVariants(pattern: String): List<String> {
+val hiragana = PoBoxEngine.roma2Kana(pattern)
+val katakana = hiraganaToKatakana(hiragana)
+val halfKatakana = katakanaToHalfwidth(katakana)
+val fullAscii = pattern.map { ch ->
+when {
+ch in '!'..'~' -> (ch.code + 0xFEE0).toChar()
+ch == ' ' -> '　'
+else -> ch
+}
+}.joinToString("")
+return listOf(hiragana, katakana, halfKatakana, fullAscii, pattern)
+}
+
+private fun hiraganaToKatakana(s: String): String {
+val sb = StringBuilder(s.length)
+for (ch in s) {
+sb.append(if (ch in 'ぁ'..'ゖ') (ch.code + 0x60).toChar() else ch)
+}
+return sb.toString()
+}
+
+private fun katakanaToHalfwidth(s: String): String {
+val sb = StringBuilder()
+for (ch in s) sb.append(HALFWIDTH_KATAKANA[ch]?: ch.toString())
+return sb.toString()
 }
 
 private fun renderCandidates() {
 candidateBar.removeAllViews()
 candidates.forEachIndexed { index, cand ->
-candidateBar.addView(candidateChip(index, cand))
+candidateBar.addView(candidateChip(index, cand.word))
 }
 // A new search restarts the strip from the left, POBox-style.
 candidateScroll.post { candidateScroll.scrollTo(0, 0)}
@@ -893,6 +1008,31 @@ const val SYMBOL_COLUMNS = 6
 const val KAOMOJI_COLUMNS = 2
 const val KAOMOJI_ASSET = "kaomoji.txt"
 const val SYMBOL_FILTER_ALL = "すべて"
+const val PREFS_NAME = "pobox_ime"
+const val PREF_DIRECT_MODE = "direct_mode"
+
+/** Full-width katakana -> half-width (dakuten forms become 2 chars). */
+val HALFWIDTH_KATAKANA: Map<Char, String> = mapOf(
+'ァ' to "ｧ", 'ア' to "ｱ", 'ィ' to "ｨ", 'イ' to "ｲ", 'ゥ' to "ｩ",
+'ウ' to "ｳ", 'ェ' to "ｪ", 'エ' to "ｴ", 'ォ' to "ｫ", 'オ' to "ｵ",
+'カ' to "ｶ", 'ガ' to "ｶﾞ", 'キ' to "ｷ", 'ギ' to "ｷﾞ", 'ク' to "ｸ",
+'グ' to "ｸﾞ", 'ケ' to "ｹ", 'ゲ' to "ｹﾞ", 'コ' to "ｺ", 'ゴ' to "ｺﾞ",
+'サ' to "ｻ", 'ザ' to "ｻﾞ", 'シ' to "ｼ", 'ジ' to "ｼﾞ", 'ス' to "ｽ",
+'ズ' to "ｽﾞ", 'セ' to "ｾ", 'ゼ' to "ｾﾞ", 'ソ' to "ｿ", 'ゾ' to "ｿﾞ",
+'タ' to "ﾀ", 'ダ' to "ﾀﾞ", 'チ' to "ﾁ", 'ヂ' to "ﾁﾞ", 'ッ' to "ｯ",
+'ツ' to "ﾂ", 'ヅ' to "ﾂﾞ", 'テ' to "ﾃ", 'デ' to "ﾃﾞ", 'ト' to "ﾄ",
+'ド' to "ﾄﾞ", 'ナ' to "ﾅ", 'ニ' to "ﾆ", 'ヌ' to "ﾇ", 'ネ' to "ﾈ",
+'ノ' to "ﾉ", 'ハ' to "ﾊ", 'バ' to "ﾊﾞ", 'パ' to "ﾊﾟ", 'ヒ' to "ﾋ",
+'ビ' to "ﾋﾞ", 'ピ' to "ﾋﾟ", 'フ' to "ﾌ", 'ブ' to "ﾌﾞ", 'プ' to "ﾌﾟ",
+'ヘ' to "ﾍ", 'ベ' to "ﾍﾞ", 'ペ' to "ﾍﾟ", 'ホ' to "ﾎ", 'ボ' to "ﾎﾞ",
+'ポ' to "ﾎﾟ", 'マ' to "ﾏ", 'ミ' to "ﾐ", 'ム' to "ﾑ", 'メ' to "ﾒ",
+'モ' to "ﾓ", 'ャ' to "ｬ", 'ヤ' to "ﾔ", 'ュ' to "ｭ", 'ユ' to "ﾕ",
+'ョ' to "ｮ", 'ヨ' to "ﾖ", 'ラ' to "ﾗ", 'リ' to "ﾘ", 'ル' to "ﾙ",
+'レ' to "ﾚ", 'ロ' to "ﾛ", 'ヮ' to "ﾜ", 'ワ' to "ﾜ", 'ヰ' to "ｲ",
+'ヱ' to "ｴ", 'ヲ' to "ｦ", 'ン' to "ﾝ", 'ヴ' to "ｳﾞ", 'ヵ' to "ｶ",
+'ヶ' to "ｹ", 'ー' to "ｰ", '・' to "･", '。' to "｡", '、' to "､",
+'「' to "｢", '」' to "｣"
+)
 
 /**
 * Symbol palette data, grouped for the filter chips. Full-width
