@@ -256,6 +256,42 @@ hapticsEnabled = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
 .getBoolean(PREF_HAPTICS, true)
 }
 
+/**
+* Long-press assignment per letter key: the character a hold
+* on the key inserts. Customisable in the settings screen;
+* the defaults are the Gboard long-press map. A letter absent
+* from the map has no long-press action.
+*/
+private var longPressMap: Map<Char, String> = DEFAULT_LONG_PRESS
+
+/** Reads the long-press assignments: a stored value wins
+* (an empty stored value disables the key), an unset key
+* falls back to the Gboard-style default. */
+private fun loadLongPressPrefs(): Map<Char, String> {
+val prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+val map = HashMap<Char, String>()
+for (ch in 'a'..'z') {
+val key = PREF_LONGPRESS_PREFIX + ch
+val value = if (prefs.contains(key)) prefs.getString(key, "")
+else DEFAULT_LONG_PRESS[ch]
+if (!value.isNullOrEmpty()) map[ch] = value.take(1)
+}
+return map
+}
+
+/** Re-reads the long-press assignments; called at service
+* start and on every input start, like the haptics toggle.
+* The key faces carry the assignment as a sub-label, so when
+* the map changes the cached letters surface is dropped and
+* rebuilt by the next showSurface. */
+private fun reloadLongPressPrefs() {
+val loaded = loadLongPressPrefs()
+if (loaded != longPressMap) {
+longPressMap = loaded
+lettersView = null
+}
+}
+
 private lateinit var candidateBar: LinearLayout
 private lateinit var candidateScroll: HorizontalScrollView
 private lateinit var readingLabel: TextView
@@ -351,6 +387,7 @@ override fun onCreate() {
 super.onCreate()
 applyPalette()
 reloadHapticsPref()
+longPressMap = loadLongPressPrefs()
 PerfStats.attach(getSharedPreferences(PREFS_NAME, MODE_PRIVATE))
 val prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
 directMode = prefs.getBoolean(PREF_DIRECT_MODE, false)
@@ -726,6 +763,7 @@ expandGrid.addView(row)
 override fun onStartInput(attribute: EditorInfo?, restarting: Boolean) {
 super.onStartInput(attribute, restarting)
 reloadHapticsPref()
+reloadLongPressPrefs()
 privateInput = isPrivateField(attribute)
 clearComposing()
 PoBoxEngine.clearContext()
@@ -872,17 +910,22 @@ val topDigits = "1234567890"
 layout.addView(keyRow { i ->
 val ch = topRow[i]
 flickKey(
-label = keyLabelWithHint(ch.toString(), topDigits[i].toString()),
+label = letterKeyLabel(ch, topDigits[i].toString()),
 flickLabel = topDigits[i].toString(),
 onTap = { onLetter(ch)},
-onFlick = { onDigit(topDigits[i])}
+onFlick = { onDigit(topDigits[i])},
+onLongPress = longPressActionFor(ch),
+longPressLabel = longPressMap[ch]
 ).also { letterKeyViews[ch] = it}
 })
 val midRow = "asdfghjkl"
 layout.addView(keyRow(rowSize = midRow.length + 1) { i ->
 if (i < midRow.length) {
 val ch = midRow[i]
-flickKey(label = ch.toString(), flickLabel = null, onTap = { onLetter(ch)})
+flickKey(label = letterKeyLabel(ch), flickLabel = null,
+onTap = { onLetter(ch)},
+onLongPress = longPressActionFor(ch),
+longPressLabel = longPressMap[ch])
 .also { letterKeyViews[ch] = it}
 } else {
 // POBox Touch 6.2: a long-vowel key closes the second
@@ -910,7 +953,10 @@ function = true, fitLabel = true)
 .also { shiftKeyView = it}
 i <= bottomRow.length -> {
 val ch = bottomRow[i - 1]
-flickKey(label = ch.toString(), flickLabel = null, onTap = { onLetter(ch)})
+flickKey(label = letterKeyLabel(ch), flickLabel = null,
+onTap = { onLetter(ch)},
+onLongPress = longPressActionFor(ch),
+longPressLabel = longPressMap[ch])
 .also { letterKeyViews[ch] = it}
 }
 else ->
@@ -1293,6 +1339,49 @@ refreshEnglishComposing()
 } else {
 refreshCandidates()
 }
+}
+
+/**
+* Long-press on a letter key: inserts the character assigned
+* to the key (settings screen; Gboard-style defaults). The
+* general rule is the literal-insertion convention - a pending
+* composition is finalised with its top candidate, then the
+* character is committed as text (see insertLiteral). The one
+* exception is the apostrophe: while a pattern is being
+* composed it belongs IN the pattern - it is the n'/vowel
+* separator (itiban'ue = 一番上） - so it is appended to the
+* romaji buffer like a letter instead of committed as text.
+* With nothing composing it inserts literally, as usual.
+*/
+private fun onLetterLongPress(ch: Char) {
+val assigned = longPressMap[ch]?: return
+if (assigned == "'" && composing.isNotEmpty()) {
+onLetter('\'')
+} else {
+insertLiteral(assigned)
+}
+}
+
+/** The long-press action for a letter key, or null when the
+* key has no assignment (a hold then does nothing). */
+private fun longPressActionFor(ch: Char): (() -> Unit)? =
+if (longPressMap.containsKey(ch)) ({ onLetterLongPress(ch)}) else null
+
+/**
+* Face label for a letter key: the letter with its long-press
+* assignment as a small sub-label (the digit hints' style).
+* The top row already carries the flick digit there, so the
+* assignment joins it on the same hint line.
+*/
+private fun letterKeyLabel(ch: Char, flickHint: String? = null): CharSequence {
+val assigned = longPressMap[ch]
+val hint = when {
+flickHint != null && assigned != null -> "$flickHint $assigned"
+flickHint != null -> flickHint
+else -> assigned
+}
+return if (hint == null) ch.toString()
+else keyLabelWithHint(ch.toString(), hint)
 }
 
 /**
@@ -2569,6 +2658,10 @@ private var longPressFired = false
 private val longPressTick = object: Runnable {
 override fun run() {
 val action = longPressAction?: return
+// A touch that has already armed a flick belongs to
+// the flick: the hold must not also fire (the flick
+// action runs on release as usual).
+if (flickArmed) return
 longPressFired = true
 // Keys that name a long-press result (the digit keys'
 // symbols) preview it like a flick target, so the user
@@ -2760,6 +2853,28 @@ const val PREF_DIRECT_MODE = "direct_mode"
 const val PREF_ASSIST_MODE = "assist_mode"
 const val PREF_ENGLISH_MODE = "english_mode"
 const val PREF_HAPTICS = "haptics"
+// Per-letter long-press assignment (see longPressMap):
+// the key is the prefix + the letter, the value the single
+// assigned character; a stored empty string disables the
+// key, an absent key falls back to DEFAULT_LONG_PRESS.
+const val PREF_LONGPRESS_PREFIX = "longpress_"
+
+/**
+* Default long-press assignments: the Gboard long-press
+* map, so the holds do what the user's fingers already
+* expect (n -> ! and m -> ? among them). The apostrophe
+* on c doubles as the romaji separator during composition
+* (see onLetterLongPress). Every entry is customisable
+* in the settings screen.
+*/
+val DEFAULT_LONG_PRESS: Map<Char, String> = mapOf(
+'q' to "%", 'w' to "\\", 'e' to "|", 'r' to "=", 't' to "[",
+'y' to "]", 'u' to "<", 'i' to ">", 'o' to "{", 'p' to "}",
+'a' to "@", 's' to "#", 'd' to "¥", 'f' to "_", 'g' to "&",
+'h' to "-", 'j' to "+", 'k' to "(", 'l' to ")",
+'z' to "*", 'x' to "\"", 'c' to "'", 'v' to ":", 'b' to ";",
+'n' to "!", 'm' to "?"
+)
 // Bundled-dictionary version marker (see refreshBundledAsset):
 // the extracted asset's byte size + FNV-1a hash, and the APK
 // update time at which the marker was last verified.
