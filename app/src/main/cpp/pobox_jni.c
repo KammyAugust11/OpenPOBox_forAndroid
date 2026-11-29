@@ -367,6 +367,64 @@ Java_net_pitecan_poboxime_PoBoxEngine_nativeRegister(JNIEnv *env, jobject thiz,
 }
 
 /*
+ * Every entry of the learning dictionary (dictionary 0), as
+ * interleaved pattern / word byte pairs in engine order (most
+ * recently learned first), for the user-dictionary editor in
+ * the settings.  The editor aggregates the raw entries into
+ * (pattern, word) rows: learning also stores context variants
+ * of a pair, which are separate entries here.  Entry strings
+ * are read through the read-only internal accessors and copied
+ * out at once, so the pointers' validity window (until the
+ * next dictionary change) is not an issue.
+ */
+JNIEXPORT jobjectArray JNICALL
+Java_net_pitecan_poboxime_PoBoxEngine_nativeLearnEntries(JNIEnv *env, jobject thiz) {
+    if (!initialized) return NULL;
+    int n = pobox_internal_nentries(0);
+    if (n < 0) n = 0;
+    jclass byteArrayClass = (*env)->FindClass(env, "[B");
+    if (!byteArrayClass) return NULL;
+    jobjectArray result = (*env)->NewObjectArray(env, 2 * n, byteArrayClass, NULL);
+    if (!result) return NULL;
+    for (int i = 0; i < n; i++) {
+        const unsigned char *pat = NULL, *word = NULL, *ctx = NULL;
+        if (pobox_internal_entry(0, i, &pat, &word, &ctx) != 0) {
+            pat = NULL;
+            word = NULL;
+        }
+        jbyteArray p = to_bytes(env, pat ? pat : (unsigned char *)"");
+        (*env)->SetObjectArrayElement(env, result, 2 * i, p);
+        (*env)->DeleteLocalRef(env, p);
+        jbyteArray w = to_bytes(env, word ? word : (unsigned char *)"");
+        (*env)->SetObjectArrayElement(env, result, 2 * i + 1, w);
+        (*env)->DeleteLocalRef(env, w);
+    }
+    return result;
+}
+
+/*
+ * Remove a (pattern, word) pair from the learning dictionary:
+ * the plain entry and every context variant of it (see
+ * pobox_delpair).  Returns how many entries were removed.
+ * The caller persists with nativeSaveLearning; because the
+ * removal happens in the one in-memory dictionary, the save
+ * that follows cannot resurrect the pair.
+ */
+JNIEXPORT jint JNICALL
+Java_net_pitecan_poboxime_PoBoxEngine_nativeDeleteLearnPair(JNIEnv *env, jobject thiz,
+                                                            jbyteArray word,
+                                                            jbyteArray pattern) {
+    if (!initialized || !word || !pattern) return -1;
+    unsigned char *w = dup_bytes(env, word);
+    unsigned char *p = dup_bytes(env, pattern);
+    int removed = -1;
+    if (w && p) removed = pobox_delpair(&learndic, w, p);
+    free(w);
+    free(p);
+    return (jint)removed;
+}
+
+/*
  * Progressive romaji -> kana conversion for the composing display,
  * using the engine's own Roma2Kana table and rules so the
  * composing text always matches the kana the engine itself would

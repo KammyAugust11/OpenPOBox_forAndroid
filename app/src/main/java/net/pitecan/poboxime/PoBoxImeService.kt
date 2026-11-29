@@ -449,56 +449,20 @@ reloadDynamicEnabledPref()
 // report (first run copies the bundled dictionary out of
 // the APK; later runs skip the copies).
 val loadT0 = System.nanoTime()
-// The learning dictionary must live in writable app-private storage.
-// First run: seed it from assets (assets/learndic, UTF-8 conversion
-// is NOT applied yet - see README "Remaining issues"; the seed is
-// expected in the engine's native SJIS text-dict format).
-val learnDict = File(filesDir, "learndic")
-if (!learnDict.exists()) {
-runCatching {
-assets.open("learndic").use { input ->
-learnDict.outputStream().use { input.copyTo(it)}
-}
-}
-}
-// No seed is currently bundled (assets/learndic is absent), so the
-// copy above leaves no file. The engine requires the file to exist
-// before init - pobox_usedict() fopen's it and fails on a missing
-// file - but an empty file is valid: it loads as a zero-entry
-// dictionary and learning accumulates from there. Create it so the
-// engine initialises on first run instead of never.
-if (!learnDict.exists()) {
-runCatching { learnDict.createNewFile() }
-}
-// The bundled dictionary (fugodic + postal + modern)
-// ships as an asset; the engine reads dictionaries from
-// real files, so it is extracted to filesDir. The extraction
-// is versioned (see refreshBundledAsset): the original
-// copy-if-absent logic froze the dictionary at whatever
-// version the first install carried, and later dictionary
-// improvements shipped in the APK never reached the device.
-// The learning dictionary above is a separate file and is
-// never touched by the refresh.
-val mainDict = File(filesDir, "fugodic-utf8.txt")
-refreshBundledAsset(
-MAIN_DICT_ASSET, mainDict, prefs,
-PREF_DICT_ASSET_SIZE, PREF_DICT_ASSET_HASH, PREF_DICT_APK_TIME
-)
-// The conversion lexicon (word and connection costs for
-// sentence conversion and next-word candidates) is
-// extracted the same way; the engine maps the file.
-val lexicon = File(filesDir, LEXICON_ASSET)
-refreshBundledAsset(
-LEXICON_ASSET, lexicon, prefs,
-PREF_LEX_ASSET_SIZE, PREF_LEX_ASSET_HASH, PREF_LEX_APK_TIME
-)
+// The dictionary files - the learning dictionary in writable
+// storage, the bundled dictionary and the conversion lexicon
+// extracted from assets - are prepared by PoBoxEngine (see
+// prepareDictFiles): the settings' user-dictionary editor
+// initialises the engine over exactly the same files, so the
+// preparation lives in one place.
+val dictFiles = PoBoxEngine.prepareDictFiles(this)
 val loadT1 = System.nanoTime()
 val engineWasInitialized = PoBoxEngine.isInitialized
-if (learnDict.exists()) {
+if (dictFiles.learn.exists()) {
 PoBoxEngine.init(
-learnDict,
-if (mainDict.exists()) mainDict else null,
-if (lexicon.exists()) lexicon else null
+dictFiles.learn,
+dictFiles.main,
+dictFiles.lexicon
 )
 }
 if (!engineWasInitialized && PoBoxEngine.isInitialized) {
@@ -508,87 +472,6 @@ PerfStats.recordLoad(
 )
 PerfStats.recordDictInfo(PoBoxEngine.mainDictEntries())
 }
-}
-
-/**
-* Make sure the file extracted from a bundled asset ([target]
-* in filesDir: the bundled dictionary, the conversion
-* lexicon) matches the asset in this APK. The asset's version
-* is identified by a content marker (byte size + FNV-1a hash)
-* recorded in preferences whenever a copy is made.
-*
-* Fast path: the marker is recorded and the APK's update
-* time has not moved since, so the copy is current and the
-* asset is never opened (this is the every-start path and
-* costs nothing, as the old copy-if-absent check did).
-* Otherwise the asset is streamed once into a temporary
-* file while its marker is computed, and the temporary file
-* replaces the extracted one only if the marker actually
-* differs (or the extracted file is missing/truncated) - a
-* mere APK reinstall with the same dictionary costs one
-* streaming pass and no replacement. The learning dictionary
-* is a different file and is never touched here.
-*/
-private fun refreshBundledAsset(
-asset: String, mainDict: File, prefs: SharedPreferences,
-keySize: String, keyHash: String, keyApkTime: String
-) {
-val apkTime = runCatching {
-packageManager.getPackageInfo(packageName, 0).lastUpdateTime
-}.getOrDefault(-1L)
-val knownSize = prefs.getLong(keySize, -1L)
-val knownHash = prefs.getLong(keyHash, 0L)
-val knownApkTime = prefs.getLong(keyApkTime, -1L)
-if (mainDict.exists() && knownSize >= 0 && apkTime > 0 &&
-apkTime == knownApkTime && mainDict.length() == knownSize
-) {
-return
-}
-val tmp = File(filesDir, mainDict.name + ".tmp")
-var size = 0L
-var hash = -3750763034362895579L // FNV-1a 64 offset basis
-val copied = runCatching {
-assets.open(asset).use { input ->
-tmp.outputStream().use { output ->
-val buf = ByteArray(64 * 1024)
-while (true) {
-val n = input.read(buf)
-if (n < 0) break
-for (i in 0 until n) {
-hash = (hash xor (buf[i].toLong() and 0xFF)) * 1099511628211L
-}
-output.write(buf, 0, n)
-size += n
-}
-}
-}
-true
-}.getOrDefault(false)
-if (!copied) {
-tmp.delete()
-return
-}
-val extractedOk = mainDict.exists() && mainDict.length() == size
-if (knownSize == size && knownHash == hash && extractedOk) {
-// Same dictionary content; only the APK timestamp moved.
-tmp.delete()
-} else {
-val replaced = runCatching {
-if (!tmp.renameTo(mainDict)) {
-tmp.inputStream().use { input ->
-mainDict.outputStream().use { output -> input.copyTo(output)}
-}
-tmp.delete()
-}
-true
-}.getOrDefault(false)
-if (!replaced) return
-}
-prefs.edit()
-.putLong(keySize, size)
-.putLong(keyHash, hash)
-.putLong(keyApkTime, apkTime)
-.apply()
 }
 
 override fun onDestroy() {
@@ -2937,17 +2820,6 @@ val DEFAULT_LONG_PRESS: Map<Char, String> = mapOf(
 'z' to "*", 'x' to "\"", 'c' to "'", 'v' to ":", 'b' to ";",
 'n' to "!", 'm' to "?"
 )
-// Bundled-dictionary version marker (see refreshBundledAsset):
-// the extracted asset's byte size + FNV-1a hash, and the APK
-// update time at which the marker was last verified.
-const val PREF_DICT_ASSET_SIZE = "bundled_dict_asset_size"
-const val PREF_DICT_ASSET_HASH = "bundled_dict_asset_hash"
-const val PREF_DICT_APK_TIME = "bundled_dict_apk_time"
-const val MAIN_DICT_ASSET = "fugodic-utf8.txt"
-const val LEXICON_ASSET = "pblex.bin"
-const val PREF_LEX_ASSET_SIZE = "lexicon_asset_size"
-const val PREF_LEX_ASSET_HASH = "lexicon_asset_hash"
-const val PREF_LEX_APK_TIME = "lexicon_apk_time"
 
 /** Full-width katakana -> half-width (dakuten forms become 2 chars). */
 val HALFWIDTH_KATAKANA: Map<Char, String> = mapOf(

@@ -15,6 +15,11 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name=".UserDictActivity"
+            android:label="ユーザー辞書"
+            android:exported="false" />
+
         <service
             android:name=".PoBoxImeService"
             android:label="POBox IME"
