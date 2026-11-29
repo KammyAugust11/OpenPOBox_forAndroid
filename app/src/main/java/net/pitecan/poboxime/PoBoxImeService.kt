@@ -693,11 +693,12 @@ repeatable: Boolean = false,
 function: Boolean = false,
 fitLabel: Boolean = false,
 onLongPress: (() -> Unit)? = null,
+longPressLabel: String? = null,
 action: () -> Unit
 ): View =
 flickKey(label = label, flickLabel = null, onTap = action,
 repeatable = repeatable, function = function, fitLabel = fitLabel,
-onLongPress = onLongPress)
+onLongPress = onLongPress, longPressLabel = longPressLabel)
 
 /**
 * Navigation row shared by all surfaces: a button for every other
@@ -735,11 +736,17 @@ val topRow = "qwertyuiop"
 val topDigits = "1234567890"
 layout.addView(keyRow { i ->
 val ch = topRow[i]
+val sym = DIGIT_LONG_PRESS_SYMBOLS.getValue(topDigits[i])
 flickKey(
 label = keyLabelWithHint(ch.toString(), topDigits[i].toString()),
 flickLabel = topDigits[i].toString(),
 onTap = { onLetter(ch)},
-onFlick = { onDigit(topDigits[i])}
+onFlick = { onDigit(topDigits[i])},
+// Long-press types the digit's JIS shifted symbol
+// (1 -> !, 2 -> ", ...), a literal insert like the
+// flicked digit itself.
+onLongPress = { insertLiteral(sym)},
+longPressLabel = sym
 ).also { letterKeyViews[ch] = it}
 })
 val midRow = "asdfghjkl"
@@ -842,8 +849,16 @@ key == "⌫" ->
 row.addView(plainKey(key, repeatable = true, function = true) { onDelete()})
 key == "." || key == "," ->
 row.addView(plainKey(key, function = true) { onNumpadPunct(key)})
-else ->
-row.addView(plainKey(key) { onNumpadDigit(key[0])})
+else -> {
+val sym = DIGIT_LONG_PRESS_SYMBOLS.getValue(key[0])
+row.addView(plainKey(key,
+// Long-press types the digit's JIS shifted symbol;
+// like numpad punctuation, pending digits are
+// finalised as digits first (never as the postal
+// candidate on display).
+onLongPress = { onNumpadPunct(sym)},
+longPressLabel = sym) { onNumpadDigit(key[0])})
+}
 }
 }
 layout.addView(row)
@@ -862,7 +877,9 @@ gravity = Gravity.CENTER
 // three-way cycle, and its key (labelled with the current
 // mode) cycles back to Japanese.
 last.addView(plainKey("数", function = true) { cycleInputMode()})
-last.addView(plainKey("0") { onNumpadDigit('0')})
+last.addView(plainKey("0",
+onLongPress = { onNumpadPunct(DIGIT_LONG_PRESS_SYMBOLS.getValue('0'))},
+longPressLabel = DIGIT_LONG_PRESS_SYMBOLS.getValue('0')) { onNumpadDigit('0')})
 last.addView(plainKey("顔", function = true) { showSurface(Surface.KAOMOJI)})
 // 記号 key: tap opens the symbol palette, long-press opens
 // the kaomoji palette (the 顔 key above remains as well).
@@ -2417,9 +2434,11 @@ onFlick: (() -> Unit)? = null,
 repeatable: Boolean = false,
 function: Boolean = false,
 fitLabel: Boolean = false,
-onLongPress: (() -> Unit)? = null
+onLongPress: (() -> Unit)? = null,
+longPressLabel: String? = null
 ): FlickKeyButton {
-return FlickKeyButton(flickLabel, onTap, onFlick, repeatable, onLongPress).apply {
+return FlickKeyButton(flickLabel, onTap, onFlick, repeatable, onLongPress,
+longPressLabel).apply {
 text = label
 setAllCaps(false)
 transformationMethod = null
@@ -2472,7 +2491,8 @@ private val flickLabel: String?,
 private val tapAction: () -> Unit,
 private val flickAction: (() -> Unit)?,
 private val repeatable: Boolean = false,
-private val longPressAction: (() -> Unit)? = null
+private val longPressAction: (() -> Unit)? = null,
+private val longPressLabel: String? = null
 ): Button(this@PoBoxImeService) {
 
 private var downY = 0f
@@ -2486,7 +2506,17 @@ private val longPressTick = object: Runnable {
 override fun run() {
 val action = longPressAction?: return
 longPressFired = true
+// Keys that name a long-press result (the digit keys'
+// symbols) preview it like a flick target, so the user
+// sees what the hold produced; the preview dismisses on
+// release as usual. Other long-press keys just clear any
+// flick preview, as before.
+if (longPressLabel != null) {
+showFlickPreview(this@FlickKeyButton, longPressLabel)
+keyHaptic()
+} else {
 hideFlickPreview()
+}
 action()
 }
 }
@@ -2649,6 +2679,14 @@ const val SHIFT_DOUBLE_TAP_MS = 600L
 // Segmentation runs once the input has been quiet for this
 // long (see scheduleSegmentation for the rationale).
 const val SEG_DEBOUNCE_DELAY_MS = 200L
+// Long-press on a digit key types the JIS shifted-digit
+// symbol (both the QWERTY top row and the numpad). JIS
+// assigns no symbol to Shift+0, so 0 takes the full-width
+// equals sign.
+val DIGIT_LONG_PRESS_SYMBOLS = mapOf(
+'1' to "!", '2' to "\"", '3' to "#", '4' to "$", '5' to "%",
+'6' to "&", '7' to "'", '8' to "(", '9' to ")", '0' to "＝"
+)
 const val CHIP_ROW_HEIGHT_DP = 44
 const val PALETTE_HEIGHT_DP = 208
 const val EXPANDED_HEIGHT_DP = 264
