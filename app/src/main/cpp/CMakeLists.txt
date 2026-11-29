@@ -24,6 +24,14 @@ add_library(pobox SHARED
     engine/romakana_he.c
 )
 
+# The engine is the UNIX implementation (see poboxlib.c header), and
+# the desktop build defines UNIX: romakana.h only maps StrLen/StrCat/
+# StrCopy/... to the libc string functions under UNIX, and
+# romakana_he.c only allocates the romaji->kana table under UNIX.
+# Without this define the native build fails to link (undefined
+# Str* symbols) and the table would be unallocated.
+target_compile_definitions(pobox PRIVATE UNIX)
+
 target_include_directories(pobox PRIVATE engine)
 
 # The engine is pre-C99-era C (implicit declarations etc. are warnings
