@@ -118,6 +118,10 @@ private var assistMode = AssistMode.NORMAL
 private lateinit var assistToggle: TextView
 private val letterKeyViews = mutableMapOf<Char, View>()
 
+/** English QWERTY mode: letters compose as-is, no conversion. */
+private var englishMode = false
+private var modeKeyView: TextView? = null
+
 private lateinit var candidateBar: LinearLayout
 private lateinit var candidateScroll: HorizontalScrollView
 private lateinit var readingLabel: TextView
@@ -149,6 +153,7 @@ val prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
 directMode = prefs.getBoolean(PREF_DIRECT_MODE, false)
 assistMode = AssistMode.values()
 .getOrElse(prefs.getInt(PREF_ASSIST_MODE, 0)) { AssistMode.NORMAL }
+englishMode = prefs.getBoolean(PREF_ENGLISH_MODE, false)
 // The learning dictionary must live in writable app-private storage.
 // First run: seed it from assets (assets/learndic, UTF-8 conversion
 // is NOT applied yet - see README "Remaining issues"; the seed is
@@ -527,6 +532,12 @@ val bottom = LinearLayout(this).apply {
 orientation = LinearLayout.HORIZONTAL
 gravity = Gravity.CENTER
 }
+// Language mode key (bottom-left): tap toggles Japanese
+// QWERTY <-> English QWERTY; the label shows the current mode.
+bottom.addView(
+plainKey(if (englishMode) "A" else "あ") { toggleEnglishMode()}
+.also { modeKeyView = it}
+)
 bottom.addView(plainKey("123") { showSurface(Surface.NUMPAD)})
 bottom.addView(plainKey("記号") { showSurface(Surface.SYMBOLS)})
 bottom.addView(plainKey("顔") { showSurface(Surface.KAOMOJI)})
@@ -539,8 +550,16 @@ layoutParams = LinearLayout.LayoutParams(0, dp(KEY_HEIGHT_DP), 3f)
 )
 bottom.addView(
 flickKey(label = "改行", flickLabel = null, onTap = {
+// Finalise a pending composition first (top candidate in
+// Japanese mode, the raw word in English mode), then break.
+if (composing.isNotEmpty()) {
+if (!englishMode &&!showingContextCandidates && candidates.isNotEmpty()) {
+commitCandidate(0)
+} else {
+finalizeComposingRaw()
+}
+}
 currentInputConnection?.commitText("\n", 1)
-clearComposing()
 }).apply {
 layoutParams = LinearLayout.LayoutParams(0, dp(KEY_HEIGHT_DP), 1f)
 .apply { setMargins(dp(2), dp(2), dp(2), dp(2))}
@@ -804,7 +823,44 @@ setOnClickListener { insertLiteral(entry)}
 
 private fun onLetter(ch: Char) {
 composing.append(ch)
-refreshCandidates()
+if (englishMode) refreshEnglishComposing() else refreshCandidates()
+}
+
+/**
+* Japanese <-> English QWERTY toggle. A pending composition is
+* finalised first (top candidate in Japanese mode, the raw word
+* in English mode). The mode persists across sessions.
+*/
+private fun toggleEnglishMode() {
+if (composing.isNotEmpty()) {
+if (!englishMode &&!showingContextCandidates && candidates.isNotEmpty()) {
+commitCandidate(0)
+} else {
+finalizeComposingRaw()
+}
+}
+englishMode =!englishMode
+getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
+.putBoolean(PREF_ENGLISH_MODE, englishMode).apply()
+modeKeyView?.text = if (englishMode) "A" else "あ"
+candidates = emptyList()
+showingContextCandidates = false
+renderCandidates()
+updateAssistKeys()
+}
+
+/**
+* English mode display update: the letters themselves are the
+* composing text - no kana conversion, no Japanese candidates.
+* The word is committed by space / enter / mode switch.
+*/
+private fun refreshEnglishComposing() {
+showingContextCandidates = false
+candidates = emptyList()
+renderCandidates()
+updateAssistKeys()
+readingLabel.text = composing.toString()
+currentInputConnection?.setComposingText(composing.toString(), 1)
 }
 
 private fun onDigit(digit: Char) {
@@ -858,7 +914,11 @@ PoBoxEngine.setContext(text)
 private fun onDelete() {
 if (composing.isNotEmpty()) {
 composing.deleteCharAt(composing.length - 1)
-refreshCandidates()
+when {
+englishMode && composing.isNotEmpty() -> refreshEnglishComposing()
+englishMode -> clearComposing()
+else -> refreshCandidates()
+}
 } else {
 // Deleting already-committed text invalidates the context
 // candidates on display (and the context itself).
@@ -932,7 +992,7 @@ directMode =!directMode
 getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
 .putBoolean(PREF_DIRECT_MODE, directMode).apply()
 updateModeToggle()
-if (composing.isNotEmpty()) refreshCandidates()
+if (composing.isNotEmpty() &&!englishMode) refreshCandidates()
 }
 
 private fun updateModeToggle() {
@@ -985,12 +1045,15 @@ return if (next.isEmpty()) null else next
 private fun updateAssistKeys() {
 if (letterKeyViews.isEmpty()) return
 val possible = possibleNextChars()
+// Assist keyboards are a Japanese-mode feature; English mode
+// always uses the plain layout.
+val mode = if (englishMode) AssistMode.NORMAL else assistMode
 for ((ch, view) in letterKeyViews) {
 var weight = 1f
 var visibility = View.VISIBLE
 var enabled = true
 var alpha = 1f
-when (assistMode) {
+when (mode) {
 AssistMode.WIDE -> {
 if (ch == 'q') visibility = View.GONE
 if (ch in "aiueo") weight = 1.7f
@@ -1391,6 +1454,7 @@ const val SYMBOL_FILTER_ALL = "すべて"
 const val PREFS_NAME = "pobox_ime"
 const val PREF_DIRECT_MODE = "direct_mode"
 const val PREF_ASSIST_MODE = "assist_mode"
+const val PREF_ENGLISH_MODE = "english_mode"
 
 /** Full-width katakana -> half-width (dakuten forms become 2 chars). */
 val HALFWIDTH_KATAKANA: Map<Char, String> = mapOf(
