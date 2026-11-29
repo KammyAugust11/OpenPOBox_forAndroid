@@ -34,6 +34,7 @@
 #define MAXCANDS 100
 
 static POBoxDict learndic;      /* writable learning dictionary */
+static POBoxDict maindic;       /* bundled read-only dictionary */
 static int initialized = 0;
 
 /*
@@ -69,7 +70,8 @@ static jbyteArray to_bytes(JNIEnv *env, const unsigned char *s) {
 
 JNIEXPORT jboolean JNICALL
 Java_net_pitecan_poboxime_PoBoxEngine_nativeInit(JNIEnv *env, jobject thiz,
-                                                 jstring learnDictPath) {
+                                                 jstring learnDictPath,
+                                                 jstring mainDictPath) {
     const char *path = (*env)->GetStringUTFChars(env, learnDictPath, NULL);
     if (!path) return JNI_FALSE;
     memset(&learndic, 0, sizeof(learndic));
@@ -80,7 +82,27 @@ Java_net_pitecan_poboxime_PoBoxEngine_nativeInit(JNIEnv *env, jobject thiz,
     (*env)->ReleaseStringUTFChars(env, learnDictPath, path);
 
     if (pobox_init() < 0) return JNI_FALSE;
+    /* The learning dictionary MUST stay dictionaries[0]:
+     * pobox_searchctx_select() learns into the first STANDARD
+     * dictionary. */
     if (pobox_usedict(&learndic) < 0) return JNI_FALSE;
+
+    /* The bundled dictionary (fugodic + postal + modern) is
+     * registered second, read-only. A load failure here is not
+     * fatal: the IME keeps working with the learning dictionary
+     * alone rather than not working at all. */
+    if (mainDictPath) {
+        const char *mpath = (*env)->GetStringUTFChars(env, mainDictPath, NULL);
+        if (mpath) {
+            memset(&maindic, 0, sizeof(maindic));
+            maindic.name = strdup(mpath);
+            maindic.kind = POBOXDICT_STANDARD;
+            maindic.type = POBOXDICT_TEXT;
+            maindic.readonly = 1;
+            (*env)->ReleaseStringUTFChars(env, mainDictPath, mpath);
+            (void)pobox_usedict(&maindic);
+        }
+    }
     contextbuf[0] = '\0';
     contextlen = 0;
     initialized = 1;

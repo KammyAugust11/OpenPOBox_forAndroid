@@ -170,8 +170,21 @@ learnDict.outputStream().use { input.copyTo(it)}
 if (!learnDict.exists()) {
 runCatching { learnDict.createNewFile() }
 }
+// The bundled dictionary (fugodic + postal + modern, 234k
+// entries) ships as an asset; the engine reads dictionaries
+// from real files, so copy it out once. Until this was wired
+// up, only the learning dictionary was ever registered and
+// the bundled entries never reached the device.
+val mainDict = File(filesDir, "fugodic-utf8.txt")
+if (!mainDict.exists()) {
+runCatching {
+assets.open("fugodic-utf8.txt").use { input ->
+mainDict.outputStream().use { output -> input.copyTo(output)}
+}
+}
+}
 if (learnDict.exists()) {
-PoBoxEngine.init(learnDict)
+PoBoxEngine.init(learnDict, if (mainDict.exists()) mainDict else null)
 }
 }
 
@@ -407,6 +420,20 @@ super.onFinishInputView(finishingInput)
 // ---- surface switching ----------------------------------------------
 
 private fun showSurface(surface: Surface) {
+val previous = currentSurface
+if (surface!= previous) {
+// Leaving the numpad with digits pending commits them as
+// digits; entering it with a Japanese composition pending
+// finalises that composition POBox-style (top candidate).
+if (previous == Surface.NUMPAD) finalizeComposingRaw()
+if (surface == Surface.NUMPAD && composing.isNotEmpty()) {
+if (!showingContextCandidates && candidates.isNotEmpty()) {
+commitCandidate(0)
+} else {
+finalizeComposingRaw()
+}
+}
+}
 currentSurface = surface
 hideFlickPreview()
 if (::expandContainer.isInitialized) {
@@ -535,10 +562,13 @@ orientation = LinearLayout.HORIZONTAL
 gravity = Gravity.CENTER
 }
 keys.forEach { key ->
-if (key == "⌫") {
+when {
+key == "⌫" ->
 row.addView(plainKey(key, repeatable = true) { onDelete()})
-} else {
-row.addView(plainKey(key) { insertLiteral(key)})
+key == "." || key == "," ->
+row.addView(plainKey(key) { onNumpadPunct(key)})
+else ->
+row.addView(plainKey(key) { onNumpadDigit(key[0])})
 }
 }
 layout.addView(row)
@@ -553,7 +583,7 @@ orientation = LinearLayout.HORIZONTAL
 gravity = Gravity.CENTER
 }
 last.addView(plainKey("記号") { showSurface(Surface.SYMBOLS)})
-last.addView(plainKey("0") { insertLiteral("0")})
+last.addView(plainKey("0") { onNumpadDigit('0')})
 last.addView(plainKey("顔") { showSurface(Surface.KAOMOJI)})
 last.addView(plainKey("ABC") { showSurface(Surface.LETTERS)})
 layout.addView(last)
@@ -779,6 +809,32 @@ refreshCandidates()
 
 private fun onDigit(digit: Char) {
 insertLiteral(digit.toString())
+}
+
+/**
+* Numpad digits compose like letters: the strip searches the
+* engine (prefix mode), so a postal code being typed offers
+* address candidates; tapping one replaces the digits.
+*/
+private fun onNumpadDigit(digit: Char) {
+composing.append(digit)
+refreshCandidates()
+}
+
+/**
+* Numpad punctuation finalises the pending digits as digits
+* (not as the top candidate, which may be an address).
+*/
+private fun onNumpadPunct(text: String) {
+finalizeComposingRaw()
+currentInputConnection?.commitText(text, 1)
+PoBoxEngine.setContext(text)
+}
+
+private fun finalizeComposingRaw() {
+if (composing.isEmpty()) return
+currentInputConnection?.commitText(composing.toString(), 1)
+clearComposing()
 }
 
 /**
@@ -1019,7 +1075,12 @@ val prefixes = mutableListOf<String>()
 for (len in pattern.length - 1 downTo 2) {
 val prefix = pattern.substring(0, len)
 val kana = PoBoxEngine.roma2Kana(prefix)
-if (kana.none { it in 'a'..'z' || it in 'A'..'Z'}) prefixes.add(prefix)
+// A syllable boundary: something actually converted and
+// nothing left in romaji. (Digit strings convert to
+// themselves and are excluded by the first condition.)
+if (kana!= prefix && kana.none { it in 'a'..'z' || it in 'A'..'Z'}) {
+prefixes.add(prefix)
+}
 if (prefixes.size >= 3) break
 }
 if (prefixes.isEmpty()) return emptyList()
