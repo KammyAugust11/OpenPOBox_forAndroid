@@ -27,9 +27,19 @@ object PoBoxEngine {
     }
 
     /** [learnDictFile] must be a writable file in POBox text-dict format. */
-    fun init(learnDictFile: File): Boolean {
+    /**
+     * [learnDictFile] is the writable learning dictionary (it must
+     * stay the engine's first dictionary: select() learns into it).
+     * [mainDictFile] is the bundled read-only dictionary
+     * (fugodic + postal + modern words); pass null to run with the
+     * learning dictionary alone.
+     */
+    fun init(learnDictFile: File, mainDictFile: File?): Boolean {
         if (isInitialized) return true
-        isInitialized = nativeInit(learnDictFile.absolutePath)
+        isInitialized = nativeInit(
+            learnDictFile.absolutePath,
+            mainDictFile?.absolutePath
+        )
         return isInitialized
     }
 
@@ -124,15 +134,33 @@ object PoBoxEngine {
         isInitialized = false
     }
 
+    /**
+     * Candidate words arrive in mixed encodings: engine-generated
+     * kana and the original fugodic entries are EUC-JP, while the
+     * merged postal/modern entries are UTF-8. Decode order:
+     * strict EUC-JP, then strict UTF-8, then Shift_JIS. This is
+     * unambiguous in practice: every non-ASCII UTF-8 character
+     * contains a continuation byte (0x80-0xBF) where EUC-JP
+     * requires 0xA1-0xFE, so UTF-8 text always fails strict
+     * EUC-JP decoding at its first Japanese character, and EUC-JP
+     * kana lead bytes (0xA4/0xA5) are never valid UTF-8. Only
+     * okurigana candidates (UTF-8 word + EUC-JP kana suffix) can
+     * lose their suffix - a known, pre-existing limitation.
+     */
     private fun decodeCandidate(bytes: ByteArray): String {
         return try {
             EUC_JP.newDecoder().decode(java.nio.ByteBuffer.wrap(bytes)).toString()
         } catch (e: Exception) {
-            String(bytes, SHIFT_JIS)
+            try {
+                Charsets.UTF_8.newDecoder()
+                    .decode(java.nio.ByteBuffer.wrap(bytes)).toString()
+            } catch (e2: Exception) {
+                String(bytes, SHIFT_JIS)
+            }
         }
     }
 
-    private external fun nativeInit(learnDictPath: String): Boolean
+    private external fun nativeInit(learnDictPath: String, mainDictPath: String?): Boolean
     private external fun nativeSearch(pattern: ByteArray, prefixMode: Boolean): Array<ByteArray>?
     private external fun nativeSelect(index: Int)
     private external fun nativeRegister(word: ByteArray, pattern: ByteArray)
