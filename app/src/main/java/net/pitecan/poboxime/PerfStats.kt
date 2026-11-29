@@ -25,7 +25,9 @@ import java.util.Locale
  *   updates are recorded the same way, tagged kind = "context".
  * - Startup: dictionary-file preparation (asset copies) and the
  *   engine initialisation call (which loads the dictionaries
- *   natively) of the most recent IME start.
+ *   natively) of the most recent IME start, plus the bundled
+ *   dictionary's loaded entry count - so a silent dictionary
+ *   load failure shows up here instead of going unnoticed.
  *
  * Normal refreshes only update in-memory aggregates (count,
  * max, recent average, slow count, per-band stats) - no I/O. A
@@ -57,6 +59,7 @@ object PerfStats {
     private const val KEY_LOAD_WHEN = "perf_load_when"
     private const val KEY_LOAD_PREP_MS = "perf_load_prep_ms"
     private const val KEY_LOAD_INIT_MS = "perf_load_init_ms"
+    private const val KEY_MAIN_DICT_ENTRIES = "perf_main_dict_entries"
 
     @Volatile
     private var prefs: SharedPreferences? = null
@@ -241,6 +244,37 @@ object PerfStats {
         }
     }
 
+    /**
+     * Persist the bundled dictionary's loaded entry count
+     * (see PoBoxEngine.mainDictEntries) from the most recent
+     * startup, so the settings screen can show it even when
+     * opened in a process where the engine never initialised.
+     */
+    @Synchronized
+    fun recordDictInfo(mainEntries: Int) {
+        try {
+            val p = prefs ?: return
+            p.edit().putInt(KEY_MAIN_DICT_ENTRIES, mainEntries).apply()
+        } catch (t: Throwable) {
+            // Instrumentation must never disturb input.
+        }
+    }
+
+    /** The persisted bundled-dictionary entry count, or null
+     * when no startup has recorded one yet. */
+    fun mainDictEntries(): Int? {
+        return try {
+            val p = prefs ?: return null
+            if (p.contains(KEY_MAIN_DICT_ENTRIES)) {
+                p.getInt(KEY_MAIN_DICT_ENTRIES, -2)
+            } else {
+                null
+            }
+        } catch (t: Throwable) {
+            null
+        }
+    }
+
     /** The most recent startup's load timing, if recorded. */
     fun loadTiming(): LoadTiming? {
         return try {
@@ -277,6 +311,7 @@ object PerfStats {
                 .remove(KEY_LOAD_WHEN)
                 .remove(KEY_LOAD_PREP_MS)
                 .remove(KEY_LOAD_INIT_MS)
+                .remove(KEY_MAIN_DICT_ENTRIES)
             for (i in BAND_LABELS.indices) {
                 editor.remove(KEY_BAND_PREFIX + i)
             }

@@ -118,6 +118,17 @@ object PoBoxEngine {
     }
 
     /**
+     * Entries loaded into the bundled (main) dictionary at
+     * init: >= 0 is the loaded count, -1 means the load was
+     * attempted but failed (the IME is running on the learning
+     * dictionary alone), -2 means no bundled dictionary was
+     * supplied or the engine is not initialised. Surfaced on
+     * the settings screen so a silent load failure is visible.
+     */
+    fun mainDictEntries(): Int =
+        if (isInitialized) nativeMainDictEntries() else -2
+
+    /**
      * Build the readings index from the dictionary files on a
      * background thread. Until it is ready, [mayHaveReading]
      * answers true for everything, so behaviour is unchanged.
@@ -377,6 +388,7 @@ object PoBoxEngine {
     }
 
     private external fun nativeInit(learnDictPath: String, mainDictPath: String?): Boolean
+    private external fun nativeMainDictEntries(): Int
     private external fun nativeSearch(pattern: ByteArray, prefixMode: Boolean): Array<ByteArray>?
     private external fun nativeSelect(index: Int)
     private external fun nativeRegister(word: ByteArray, pattern: ByteArray)
