@@ -287,7 +287,27 @@ Roma2Kana(unsigned char *roma, unsigned char *kana, RomaKana *rktable)
 			}
 		}
 		if(i >= 238){
-			if(*r == 'n' && StrChr("bcdfghjklmnpqrstvwxz",*(r+1))){
+			if(*r == 'n' && *(r+1) == 'n' &&
+			   (!*(r+2) || StrChr("bcdfghjklmnpqrstvwxz",*(r+2)))){
+				/* "nn" before a consonant or at the end of
+				   the input is a single \244\363 (the standard
+				   romaji rule): both n's are consumed. Before
+				   a vowel or y, only the first n becomes
+				   \244\363 and the second n starts a na-row
+				   syllable (tannin), via the branch below. */
+				StrCat(kana,"\244\363");
+				r += 2;
+			}
+			else if(*r == 'n' && *(r+1) == 'n' &&
+				*(r+2) == 'i' && !*(r+3)){
+				/* A trailing "nni" is \244\363 + i, not
+				   \244\363 + ni: the n/i separation
+				   (kanni -> kan'i). Mid-input "nni" keeps
+				   the na-row reading via the branch below. */
+				StrCat(kana,"\244\363");
+				r += 2;
+			}
+			else if(*r == 'n' && StrChr("bcdfghjklmnpqrstvwxz",*(r+1))){
 				StrCat(kana,"\244\363");
 				r++;
 			}
