@@ -812,7 +812,15 @@ plainKey(if (englishMode) "A" else "あ", function = true) { cycleInputMode()}
 bottom.addView(plainKey("123", function = true) { showSurface(Surface.NUMPAD)})
 bottom.addView(plainKey("、", function = true) { insertLiteral("、")})
 bottom.addView(
-plainKey("候補", function = true, fitLabel = true) { toggleExpandedCandidates()}
+// Candidate key: tap toggles the expanded candidate
+// grid; flick-up types a half-width space - the 6.2
+// layout has no space key in Japanese mode (in English
+// mode this slot is hidden and the space key shows
+// instead, so the flick exists only in Japanese mode).
+flickKey(label = "候補", flickLabel = "空白",
+onTap = { toggleExpandedCandidates()},
+onFlick = { onCandidateFlickSpace()},
+function = true, fitLabel = true)
 .also { candidateExpandKeyView = it}
 )
 bottom.addView(
@@ -1570,6 +1578,33 @@ clearComposing()
 }
 else -> currentInputConnection?.commitText(" ", 1)
 }
+}
+
+/**
+* Candidate key flick-up (Japanese mode): a half-width
+* space. A pending letter composition is finalised as
+* kana first （無変換確定 - a cursor split is dropped so
+* the whole composition finalises, like a literal
+* insert), then the space follows. Any other pending
+* composition finalises the established way (top
+* candidate, else raw).
+*/
+private fun onCandidateFlickSpace() {
+when {
+composing.isNotEmpty() && composing.any { it.isLetter()} -> {
+if (activeSplit != null) clearSplitAndRefresh()
+commitComposingKana()
+}
+composing.isNotEmpty() -> {
+if (!showingContextCandidates && candidates.isNotEmpty()) {
+commitCandidate(0)
+} else {
+currentInputConnection?.commitText(composing.toString(), 1)
+clearComposing()
+}
+}
+}
+currentInputConnection?.commitText(" ", 1)
 }
 
 private fun commitCandidate(index: Int) {
