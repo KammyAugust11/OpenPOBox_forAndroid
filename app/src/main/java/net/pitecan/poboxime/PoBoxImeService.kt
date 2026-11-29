@@ -113,6 +113,15 @@ learnDict.outputStream().use { input.copyTo(it)}
 }
 }
 }
+// No seed is currently bundled (assets/learndic is absent), so the
+// copy above leaves no file. The engine requires the file to exist
+// before init - pobox_usedict() fopen's it and fails on a missing
+// file - but an empty file is valid: it loads as a zero-entry
+// dictionary and learning accumulates from there. Create it so the
+// engine initialises on first run instead of never.
+if (!learnDict.exists()) {
+runCatching { learnDict.createNewFile() }
+}
 if (learnDict.exists()) {
 PoBoxEngine.init(learnDict)
 }
