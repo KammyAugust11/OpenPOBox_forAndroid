@@ -5,6 +5,9 @@ on:
     branches: [main]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -38,3 +41,18 @@ jobs:
           name: openpobox-debug-apk
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
+
+      - name: Publish APK to GitHub Release (latest-apk)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          APK=$(ls app/build/outputs/apk/debug/*.apk | head -n 1)
+          TITLE="Latest debug APK (auto-built)"
+          NOTES=$(printf 'Auto-built debug APK.\n\nBuilt: %s UTC\nCommit: %s' "$(date -u '+%Y-%m-%d %H:%M')" "$GITHUB_SHA")
+          if gh release view latest-apk > /dev/null 2>&1; then
+            gh release upload latest-apk "$APK" --clobber
+            gh release edit latest-apk --title "$TITLE" --notes "$NOTES"
+          else
+            gh release create latest-apk "$APK" --title "$TITLE" --notes "$NOTES"
+          fi
