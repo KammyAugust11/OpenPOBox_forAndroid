@@ -1588,6 +1588,10 @@ refreshCandidates()
 * committed without learning.
 */
 private fun learnSelection(dc: DisplayCandidate) {
+// Learning changes the learning dictionary, which can
+// change segmentation span options: drop the cached
+// segmentation so the next refresh recomputes it.
+segCachePattern = null
 when {
 dc.engineIndex!= null -> PoBoxEngine.select(dc.engineIndex)
 dc.segments != null -> {
