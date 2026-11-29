@@ -782,7 +782,7 @@ i == 0 ->
 flickKey(label = "英数カナ", flickLabel = null,
 onTap = { if (englishMode) onShiftTap() else onFormCycleKey()},
 onLongPress = { if (englishMode) onShiftLock() },
-function = true)
+function = true, fitLabel = true)
 .also { shiftKeyView = it}
 i <= bottomRow.length -> {
 val ch = bottomRow[i - 1]
@@ -832,7 +832,7 @@ function = true, fitLabel = true)
 .also { candidateExpandKeyView = it}
 )
 bottom.addView(
-plainKey("空白", function = true) { onSpaceOrCommit()}
+plainKey("空白", function = true, fitLabel = true) { onSpaceOrCommit()}
 .also { spaceKeyView = it}
 )
 bottom.addView(plainKey("。", function = true) { insertLiteral("。")})
@@ -2499,9 +2499,10 @@ setAllCaps(false)
 transformationMethod = null
 textSize = 16f
 if (fitLabel) {
-// Two-kanji labels （候補/確定） in a one-eighth-width key
-// wrap to two lines at 16sp and spill out of the key.
-// Keep one line and shrink the text to fit the key.
+// Multi-kanji labels （候補/確定/空白 in a one-eighth-width
+// key, 英数カナ in a one-ninth-width key) wrap to two lines
+// at 16sp and spill out of the key. Keep one line and
+// shrink the text to fit the key.
 maxLines = 1
 setAutoSizeTextTypeUniformWithConfiguration(
 8, 16, 1, TypedValue.COMPLEX_UNIT_SP)
