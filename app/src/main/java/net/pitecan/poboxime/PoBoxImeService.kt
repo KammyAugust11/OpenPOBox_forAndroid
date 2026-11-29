@@ -1871,15 +1871,18 @@ refreshCandidates()
 
 private fun refreshCandidates() {
 // Instrumentation (see PerfStats): the whole refresh is
-// timed, with the main search and the auxiliary searches
-// (partial + segmentation) broken out. Recording is
-// aggregate-only unless the refresh is slow, and can never
-// throw into the input path.
+// timed, with the main search, the partial candidates and
+// the segmentation pass broken out separately (time and
+// engine-search count each). Recording is aggregate-only
+// unless the refresh is slow, and can never throw into
+// the input path.
 val perfT0 = System.nanoTime()
 var perfPatternLen = 0
 var perfMainMs = 0.0
-var perfAuxMs = 0.0
-var perfAuxSearches = 0
+var perfPartMs = 0.0
+var perfPartSearches = 0
+var perfSegMs = 0.0
+var perfSegSearches = 0
 // Search on every keystroke: the strip updates incrementally
 // and candidates exist before the reading is complete
 // (partial readings, consonant-only input included).
@@ -1899,12 +1902,16 @@ perfPatternLen = pattern.length
 // are gathered FIRST: the main search must run last,
 // because select() indices refer to the engine's most
 // recent search result.
-val perfSearchesBefore = PoBoxEngine.searchCount
-val perfAuxT0 = System.nanoTime()
+val perfSearches0 = PoBoxEngine.searchCount
+val perfPartT0 = System.nanoTime()
 val partials = partialCandidates(pattern)
+perfPartMs = (System.nanoTime() - perfPartT0) / 1_000_000.0
+perfPartSearches = (PoBoxEngine.searchCount - perfSearches0).toInt()
+val perfSearches1 = PoBoxEngine.searchCount
+val perfSegT0 = System.nanoTime()
 val segmented = segmentedCandidates(pattern)
-perfAuxMs = (System.nanoTime() - perfAuxT0) / 1_000_000.0
-perfAuxSearches = (PoBoxEngine.searchCount - perfSearchesBefore).toInt()
+perfSegMs = (System.nanoTime() - perfSegT0) / 1_000_000.0
+perfSegSearches = (PoBoxEngine.searchCount - perfSearches1).toInt()
 val perfMainT0 = System.nanoTime()
 val main = PoBoxEngine.searchWithPatterns(pattern, prefixMode =!directMode)
 perfMainMs = (System.nanoTime() - perfMainT0) / 1_000_000.0
@@ -1927,7 +1934,8 @@ readingLabel.text = display
 applyComposingText(display)
 PerfStats.recordRefresh(
 (System.nanoTime() - perfT0) / 1_000_000.0,
-perfPatternLen, perfMainMs, perfAuxMs, perfAuxSearches,
+perfPatternLen, perfMainMs,
+perfPartMs, perfPartSearches, perfSegMs, perfSegSearches,
 perfFirstRefresh
 )
 perfFirstRefresh = false
