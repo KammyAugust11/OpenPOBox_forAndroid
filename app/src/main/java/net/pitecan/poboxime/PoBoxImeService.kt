@@ -1,5 +1,6 @@
 package net.pitecan.poboxime
 
+import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -147,8 +148,75 @@ private var flickPreviewText: TextView? = null
 private fun dp(value: Int): Int =
 (value * resources.displayMetrics.density).toInt()
 
+/** Which palette set is currently applied (false = light). */
+private var paletteNight = false
+
+/**
+* Selects the light or dark palette from the system night
+* mode (UI_MODE_NIGHT) and stores the choice in the COLOR_*
+* vars. Surfaces are drawn from those vars at build/render
+* time, so after a swap the input view must be rebuilt (see
+* onConfigurationChanged) for the new colours to show.
+* Dark set: backgrounds go near-black, key faces sit one
+* step lighter than the background, and function keys take
+* one step back toward the background (darker than the digit
+* faces) - the modifier-key relationship of the light theme,
+* mirrored the way mainstream dark keyboards do it.
+*/
+private fun applyPalette() {
+val night = (resources.configuration.uiMode and
+Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+paletteNight = night
+if (night) {
+COLOR_BG_ROOT = Color.rgb(0x1B, 0x1D, 0x1F)
+COLOR_BG_STRIP = Color.rgb(0x2A, 0x2D, 0x30)
+COLOR_DIVIDER = Color.rgb(0x4A, 0x4E, 0x52)
+COLOR_KEY_BG = Color.rgb(0x3A, 0x3D, 0x40)
+COLOR_KEY_PRESSED = Color.rgb(0x55, 0x59, 0x5E)
+COLOR_KEY_FUNC_BG = Color.rgb(0x2C, 0x2E, 0x31)
+COLOR_KEY_FUNC_PRESSED = Color.rgb(0x45, 0x49, 0x4E)
+COLOR_KEY_DISABLED = Color.rgb(0x2E, 0x30, 0x33)
+COLOR_KEY_STROKE = Color.rgb(0x5A, 0x5E, 0x63)
+COLOR_CHIP_SELECTED = Color.rgb(0x55, 0x59, 0x5E)
+COLOR_TEXT = Color.rgb(0xEC, 0xEC, 0xEC)
+COLOR_SUBTEXT = Color.rgb(0xB8, 0xB8, 0xB8)
+} else {
+COLOR_BG_ROOT = Color.rgb(0xDC, 0xDE, 0xE1)
+COLOR_BG_STRIP = Color.rgb(0xEC, 0xEE, 0xEF)
+COLOR_DIVIDER = Color.rgb(0xB4, 0xB9, 0xBD)
+COLOR_KEY_BG = Color.rgb(0xFF, 0xFF, 0xFF)
+COLOR_KEY_PRESSED = Color.rgb(0xC6, 0xCC, 0xD1)
+COLOR_KEY_FUNC_BG = Color.rgb(0xE9, 0xEC, 0xEE)
+COLOR_KEY_FUNC_PRESSED = Color.rgb(0xD0, 0xD5, 0xDA)
+COLOR_KEY_DISABLED = Color.rgb(0xE4, 0xE7, 0xE9)
+COLOR_KEY_STROKE = Color.rgb(0xAC, 0xB2, 0xB8)
+COLOR_CHIP_SELECTED = Color.rgb(0xC6, 0xCC, 0xD1)
+COLOR_TEXT = Color.rgb(0x21, 0x21, 0x21)
+COLOR_SUBTEXT = Color.rgb(0x44, 0x44, 0x44)
+}
+}
+
+override fun onConfigurationChanged(newConfig: Configuration) {
+super.onConfigurationChanged(newConfig)
+val wasNight = paletteNight
+applyPalette()
+if (paletteNight == wasNight) return
+// Theme flipped while the IME is alive: rebuild the whole
+// input view with the new palette and restore the surface
+// and composition display that were on screen.
+val surface = currentSurface
+setInputView(onCreateInputView())
+showSurface(surface)
+when {
+composing.isEmpty() -> renderCandidates()
+englishMode -> refreshEnglishComposing()
+else -> refreshCandidates()
+}
+}
+
 override fun onCreate() {
 super.onCreate()
+applyPalette()
 val prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
 directMode = prefs.getBoolean(PREF_DIRECT_MODE, false)
 assistMode = AssistMode.values()
@@ -223,7 +291,7 @@ LinearLayout.LayoutParams.MATCH_PARENT, dp(CANDIDATE_BAR_HEIGHT_DP)
 readingLabel = TextView(this).apply {
 textSize = 15f
 setPadding(dp(10), 0, dp(6), 0)
-setTextColor(Color.DKGRAY)
+setTextColor(COLOR_SUBTEXT)
 }
 strip.addView(readingLabel)
 
@@ -338,7 +406,7 @@ gravity = Gravity.CENTER_VERTICAL
 header.addView(TextView(this).apply {
 text = "候補一覧"
 textSize = 13f
-setTextColor(Color.GRAY)
+setTextColor(COLOR_SUBTEXT)
 setPadding(dp(10), dp(4), 0, dp(4))
 layoutParams = LinearLayout.LayoutParams(
 0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f
@@ -494,7 +562,7 @@ private fun categoryLabel(name: String): TextView {
 return TextView(this).apply {
 text = name
 textSize = 13f
-setTextColor(Color.GRAY)
+setTextColor(COLOR_SUBTEXT)
 setPadding(dp(8), dp(6), 0, dp(2))
 }
 }
@@ -1500,7 +1568,7 @@ private fun keyLabelWithHint(main: String, hint: String): CharSequence {
 val span = SpannableString(main + hint)
 span.setSpan(RelativeSizeSpan(0.6f), main.length, span.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
 span.setSpan(
-ForegroundColorSpan(Color.GRAY),
+ForegroundColorSpan(COLOR_SUBTEXT),
 main.length, span.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
 )
 return span
@@ -1672,20 +1740,25 @@ flickPreviewText = null
 }
 
 private companion object {
-// POBox Touch "Standard"-inspired calm light palette.
-val COLOR_BG_ROOT = Color.rgb(0xDC, 0xDE, 0xE1)
-val COLOR_BG_STRIP = Color.rgb(0xEC, 0xEE, 0xEF)
-val COLOR_DIVIDER = Color.rgb(0xB4, 0xB9, 0xBD)
-val COLOR_KEY_BG = Color.rgb(0xFF, 0xFF, 0xFF)
-val COLOR_KEY_PRESSED = Color.rgb(0xC6, 0xCC, 0xD1)
+// POBox Touch "Standard"-inspired calm palette. The vars hold
+// the LIGHT values by default; applyPalette() rewrites them
+// with the dark set when the system is in night mode. Every
+// surface is drawn from these, so swapping the values and
+// rebuilding the input view re-skins the whole keyboard.
+var COLOR_BG_ROOT = Color.rgb(0xDC, 0xDE, 0xE1)
+var COLOR_BG_STRIP = Color.rgb(0xEC, 0xEE, 0xEF)
+var COLOR_DIVIDER = Color.rgb(0xB4, 0xB9, 0xBD)
+var COLOR_KEY_BG = Color.rgb(0xFF, 0xFF, 0xFF)
+var COLOR_KEY_PRESSED = Color.rgb(0xC6, 0xCC, 0xD1)
 // Function/symbol keys: one subtle step deeper than the
 // letter/digit faces, like modifier keys on other keyboards.
-val COLOR_KEY_FUNC_BG = Color.rgb(0xE9, 0xEC, 0xEE)
-val COLOR_KEY_FUNC_PRESSED = Color.rgb(0xD0, 0xD5, 0xDA)
-val COLOR_KEY_DISABLED = Color.rgb(0xE4, 0xE7, 0xE9)
-val COLOR_KEY_STROKE = Color.rgb(0xAC, 0xB2, 0xB8)
-val COLOR_CHIP_SELECTED = Color.rgb(0xC6, 0xCC, 0xD1)
-val COLOR_TEXT = Color.rgb(0x21, 0x21, 0x21)
+var COLOR_KEY_FUNC_BG = Color.rgb(0xE9, 0xEC, 0xEE)
+var COLOR_KEY_FUNC_PRESSED = Color.rgb(0xD0, 0xD5, 0xDA)
+var COLOR_KEY_DISABLED = Color.rgb(0xE4, 0xE7, 0xE9)
+var COLOR_KEY_STROKE = Color.rgb(0xAC, 0xB2, 0xB8)
+var COLOR_CHIP_SELECTED = Color.rgb(0xC6, 0xCC, 0xD1)
+var COLOR_TEXT = Color.rgb(0x21, 0x21, 0x21)
+var COLOR_SUBTEXT = Color.rgb(0x44, 0x44, 0x44)
 
 const val CANDIDATE_BAR_HEIGHT_DP = 56
 const val KEY_HEIGHT_DP = 52
