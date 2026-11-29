@@ -110,4 +110,7 @@ int pobox_internal_nentries(int d);
 int pobox_internal_generation(int d);
 int pobox_internal_entry(int d, int i, const unsigned char **pat,
 	const unsigned char **word, const unsigned char **context);
+// Entries dropped at load time for carrying invalid UTF-8 or a
+// literal U+FFFD in some field (corrupted learned entries).
+int pobox_internal_dropped(void);
 #endif
