@@ -66,6 +66,26 @@ class SettingsActivity : Activity() {
             text = "設定はキーボードを開き直すと反映されます。"
             layoutParams = rowParams(pad / 2)
         })
+        // ---- assist keyboards ----
+        layout.addView(TextView(this).apply {
+            text = "アシストキーボード"
+            textSize = 18f
+            layoutParams = rowParams(pad)
+        })
+        layout.addView(TextView(this).apply {
+            text = "ダイナミックは、次に打てないキーを隠して母音を広げる" +
+                "アシストキーボードです。標準では無効で、キーボードの" +
+                "切り替えボタンにも現れません。使うときだけ有効にしてください。"
+            layoutParams = rowParams(pad / 2)
+        })
+        layout.addView(Switch(this).apply {
+            text = "ダイナミックキーボードを使う"
+            isChecked = prefs.getBoolean(PREF_DYNAMIC_ENABLED, false)
+            layoutParams = rowParams(pad / 2)
+            setOnCheckedChangeListener { _, checked ->
+                prefs.edit().putBoolean(PREF_DYNAMIC_ENABLED, checked).apply()
+            }
+        })
         // ---- long-press key assignments ----
         layout.addView(TextView(this).apply {
             text = "キー長押し"
@@ -350,6 +370,7 @@ class SettingsActivity : Activity() {
         // object holds the canonical constants).
         const val PREFS_NAME = "pobox_ime"
         const val PREF_HAPTICS = "haptics"
+        const val PREF_DYNAMIC_ENABLED = "dynamic_enabled"
         const val PREF_LONGPRESS_PREFIX = "longpress_"
         const val PREF_LONGPRESS_DELAY_MS = "longpress_delay_ms"
         const val LONG_PRESS_DELAY_DEFAULT_MS = 500
