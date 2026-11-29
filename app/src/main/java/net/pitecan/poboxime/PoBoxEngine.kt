@@ -197,6 +197,49 @@ object PoBoxEngine {
     }
 
     /**
+     * Canonicalise a typed romaji pattern to the dictionary's
+     * reading convention. Dictionary readings write ん with a
+     * single "n" (e.g. 変換 is "henkan"), but users coming from
+     * other IMEs habitually type ん as "nn" ("hennkann"); the
+     * engine matches readings literally, so an "nn" pattern
+     * finds no dictionary entry at all and only the generated
+     * kana fallbacks remain. Collapse "nn" to "n" wherever the
+     * pair stands for ん: when the following character is not
+     * a vowel or "y" (there "nn" is ん + a な行/にゃ行 onset
+     * and the readings genuinely contain it - "konna",
+     * "kanni", "konnyaku" - so it is kept), or at the end of
+     * the pattern. Applied at every search entry point below
+     * so the searched pattern, the readings-index test and the
+     * exact-search cache all see the same canonical form.
+     */
+    fun normalizePattern(pattern: String): String {
+        if (!pattern.contains("nn")) return pattern
+        var cur = pattern
+        while (true) {
+            val sb = StringBuilder(cur.length)
+            var changed = false
+            var i = 0
+            while (i < cur.length) {
+                if (cur[i] == 'n' && i + 1 < cur.length &&
+                    cur[i + 1] == 'n'
+                ) {
+                    val next = if (i + 2 < cur.length) cur[i + 2] else null
+                    if (next == null || next !in "aiueoy") {
+                        sb.append('n')
+                        i += 2
+                        changed = true
+                        continue
+                    }
+                }
+                sb.append(cur[i])
+                i++
+            }
+            cur = sb.toString()
+            if (!changed) return cur
+        }
+    }
+
+    /**
      * Exact search (prefixMode = false) with pruning: when the
      * readings index proves [pattern] is not a dictionary
      * reading, the engine's answer is synthesised locally (the
@@ -208,15 +251,16 @@ object PoBoxEngine {
     fun searchExactWithPatterns(
         pattern: String
     ): List<Pair<String, String>> {
+        val canonical = normalizePattern(pattern)
         synchronized(exactCache) {
-            exactCache[pattern]?.let { return it }
+            exactCache[canonical]?.let { return it }
         }
-        val result = if (mayHaveReading(pattern)) {
-            searchWithPatterns(pattern, prefixMode = false)
+        val result = if (mayHaveReading(canonical)) {
+            searchWithPatterns(canonical, prefixMode = false)
         } else {
-            generatedForms(pattern)
+            generatedForms(canonical)
         }
-        synchronized(exactCache) { exactCache[pattern] = result }
+        synchronized(exactCache) { exactCache[canonical] = result }
         return result
     }
 
@@ -277,8 +321,9 @@ object PoBoxEngine {
     fun searchWithPatterns(pattern: String, prefixMode: Boolean): List<Pair<String, String>> {
         if (!isInitialized) return emptyList()
         searchCount++
-        val raw = nativeSearch(pattern.toByteArray(EUC_JP), prefixMode)
-            ?: return emptyList()
+        val raw = nativeSearch(
+            normalizePattern(pattern).toByteArray(EUC_JP), prefixMode
+        ) ?: return emptyList()
         val result = ArrayList<Pair<String, String>>(raw.size / 2)
         var i = 0
         while (i + 1 < raw.size) {
