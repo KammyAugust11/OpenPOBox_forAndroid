@@ -4,8 +4,12 @@ import android.app.Activity
 import android.content.Intent
 import android.os.Bundle
 import android.provider.Settings
+import android.text.Editable
+import android.text.TextWatcher
+import android.view.Gravity
 import android.view.inputmethod.InputMethodManager
 import android.widget.Button
+import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.Switch
@@ -60,6 +64,89 @@ class SettingsActivity : Activity() {
             text = "設定はキーボードを開き直すと反映されます。"
             layoutParams = rowParams(pad / 2)
         })
+        // ---- long-press key assignments ----
+        layout.addView(TextView(this).apply {
+            text = "キー長押し"
+            textSize = 18f
+            layoutParams = rowParams(pad)
+        })
+        layout.addView(TextView(this).apply {
+            text = "各キーを長押ししたときに入力される文字です。1文字まで、" +
+                "空欄にするとそのキーの長押しは無効になります。" +
+                "「'」（アポストロフィ）は変換中は読みの区切りとして働きます（例: itiban'ue → 一番上）。"
+            layoutParams = rowParams(pad / 2)
+        })
+        // One editable cell per letter, laid out in the
+        // keyboard's own row order.
+        val cellParams = LinearLayout.LayoutParams(
+            0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f
+        )
+        for (letters in listOf("qwertyuiop", "asdfghjkl", "zxcvbnm")) {
+            val rowLayout = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                layoutParams = rowParams(pad / 2)
+            }
+            for (ch in letters) {
+                val prefKey = PREF_LONGPRESS_PREFIX + ch
+                val current = if (prefs.contains(prefKey)) {
+                    prefs.getString(prefKey, "")
+                } else {
+                    DEFAULT_LONG_PRESS[ch] ?: ""
+                }
+                val cell = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    layoutParams = cellParams
+                }
+                cell.addView(TextView(this).apply {
+                    text = ch.toString()
+                    gravity = Gravity.CENTER
+                })
+                cell.addView(EditText(this).apply {
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    )
+                    setText(current)
+                    setSingleLine(true)
+                    gravity = Gravity.CENTER
+                    // Added after setText so the initial value
+                    // is not written back as an explicit pref.
+                    addTextChangedListener(object : TextWatcher {
+                        override fun beforeTextChanged(
+                            s: CharSequence?, start: Int, count: Int, after: Int
+                        ) {}
+                        override fun onTextChanged(
+                            s: CharSequence?, start: Int, before: Int, count: Int
+                        ) {}
+                        override fun afterTextChanged(s: Editable?) {
+                            val text = s?.toString() ?: ""
+                            // One character at most; a fresh
+                            // keystroke replaces the old value.
+                            val value = if (text.length <= 1) text
+                                else text.substring(text.length - 1)
+                            if (value != text) {
+                                setText(value)
+                                setSelection(value.length)
+                            }
+                            prefs.edit().putString(prefKey, value).apply()
+                        }
+                    })
+                })
+                rowLayout.addView(cell)
+            }
+            layout.addView(rowLayout)
+        }
+        layout.addView(Button(this).apply {
+            text = "長押しの割り当てを初期値に戻す"
+            layoutParams = rowParams(pad / 2)
+            setOnClickListener {
+                val editor = prefs.edit()
+                for (ch in 'a'..'z') editor.remove(PREF_LONGPRESS_PREFIX + ch)
+                editor.apply()
+                recreate()
+            }
+        })
+
         layout.addView(Button(this).apply {
             text = "キーボードを有効にする（Android の設定）"
             layoutParams = rowParams(pad)
@@ -220,5 +307,17 @@ class SettingsActivity : Activity() {
         // object holds the canonical constants).
         const val PREFS_NAME = "pobox_ime"
         const val PREF_HAPTICS = "haptics"
+        const val PREF_LONGPRESS_PREFIX = "longpress_"
+
+        // Mirror of the service's DEFAULT_LONG_PRESS (the
+        // Gboard long-press map).
+        val DEFAULT_LONG_PRESS: Map<Char, String> = mapOf(
+            'q' to "%", 'w' to "\\", 'e' to "|", 'r' to "=", 't' to "[",
+            'y' to "]", 'u' to "<", 'i' to ">", 'o' to "{", 'p' to "}",
+            'a' to "@", 's' to "#", 'd' to "¥", 'f' to "_", 'g' to "&",
+            'h' to "-", 'j' to "+", 'k' to "(", 'l' to ")",
+            'z' to "*", 'x' to "\"", 'c' to "'", 'v' to ":", 'b' to ";",
+            'n' to "!", 'm' to "?"
+        )
     }
 }
