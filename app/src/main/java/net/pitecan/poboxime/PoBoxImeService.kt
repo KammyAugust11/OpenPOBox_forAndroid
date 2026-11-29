@@ -192,9 +192,11 @@ private var shiftState = ShiftState.OFF
 private var lastShiftTapMs = 0L
 private var shiftKeyView: TextView? = null
 
-/** Bottom-row mode-dependent keys (Touch 6.2 row): the 候補
-* key shows in Japanese mode, the 空白 key in English mode. */
-private var candidateExpandKeyView: View? = null
+/** Bottom-row mode-dependent keys (Touch 6.2 row): both
+* modes put a 空白 (space) key in this slot - the Japanese
+* one in Japanese mode, the English one in English mode.
+* Their commit semantics differ (see the two builders). */
+private var jpSpaceKeyView: View? = null
 private var spaceKeyView: View? = null
 
 /** Bottom-right key (Touch 6.2): state-dependent - 確定
@@ -790,12 +792,12 @@ repeatable = true, function = true)
 })
 
 // Bottom row in POBox Touch 6.2 order, all function-tinted:
-// mode / 123 / 、 / candidates / 。 / cursor-left /
+// mode / 123 / 、 / space / 。 / cursor-left /
 // cursor-right / confirm-enter. There is no wide space key:
 // the confirm key commits the composing kana as-is
-// （無変換確定）, and in English mode the candidates slot
-// becomes the space key instead (both keys are built;
-// visibility follows the mode). The bottom-right key is
+// （無変換確定）, and the candidates slot of the original
+// layout is a space key here in both modes (both keys are
+// built; visibility follows the mode). The bottom-right key is
 // state-dependent, as in Touch 6.2: 確定 while a composition
 // is pending, 改行 (a plain tap) when idle - see
 // updateEnterKey().
@@ -819,16 +821,15 @@ onLongPress = { showSurface(Surface.SYMBOLS)},
 longPressLabel = "記号") { showSurface(Surface.NUMPAD)})
 bottom.addView(plainKey("、", function = true) { insertLiteral("、")})
 bottom.addView(
-// Candidate key: tap toggles the expanded candidate
-// grid; flick-up types a half-width space - the 6.2
-// layout has no space key in Japanese mode (in English
-// mode this slot is hidden and the space key shows
-// instead, so the flick exists only in Japanese mode).
-flickKey(label = "候補", flickLabel = "空白",
-onTap = { toggleExpandedCandidates()},
-onFlick = { onCandidateFlickSpace()},
-function = true, fitLabel = true)
-.also { candidateExpandKeyView = it}
+// Space key (Japanese mode): a plain space key in the
+// 6.2 layout's candidate slot - tapping it types a
+// half-width space (see onJapaneseSpaceKey for the
+// commit semantics). The expanded candidate grid is
+// opened by flicking down on the candidate strip, not
+// from this key. In English mode this slot is hidden
+// and the English space key below shows instead.
+plainKey("空白", function = true, fitLabel = true) { onJapaneseSpaceKey()}
+.also { jpSpaceKeyView = it}
 )
 bottom.addView(
 plainKey("空白", function = true, fitLabel = true) { onSpaceOrCommit()}
@@ -1228,10 +1229,11 @@ renderCandidates()
 updateAssistKeys()
 }
 
-/** The 候補 key is Japanese-mode only; English mode swaps
-* that slot to the 空白 key (space is essential there). */
+/** The bottom-row space slot swaps with the mode: the
+* Japanese space key in Japanese mode, the English one
+* in English mode. */
 private fun updateModeRowKeys() {
-candidateExpandKeyView?.visibility = if (englishMode) View.GONE else View.VISIBLE
+jpSpaceKeyView?.visibility = if (englishMode) View.GONE else View.VISIBLE
 spaceKeyView?.visibility = if (englishMode) View.VISIBLE else View.GONE
 updateShiftKey()
 }
@@ -1321,12 +1323,6 @@ ShiftState.OFF
 ShiftState.LOCKED
 }
 updateShiftKey()
-}
-
-/** 候補 key: toggle the expanded candidate grid (the same
-* view the candidate strip's flick-down opens). */
-private fun toggleExpandedCandidates() {
-if (expandedVisible) hideExpandedCandidates() else showExpandedCandidates()
 }
 
 /** Cursor keys: move the text cursor in the editor. */
@@ -1588,15 +1584,15 @@ else -> currentInputConnection?.commitText(" ", 1)
 }
 
 /**
-* Candidate key flick-up (Japanese mode): a half-width
-* space. A pending letter composition is finalised as
-* kana first （無変換確定 - a cursor split is dropped so
-* the whole composition finalises, like a literal
-* insert), then the space follows. Any other pending
-* composition finalises the established way (top
-* candidate, else raw).
+* The Japanese-mode space key: a half-width space. A
+* pending letter composition is finalised as kana first
+* （無変換確定 - a cursor split is dropped so the whole
+* composition finalises, like a literal insert), then
+* the space follows. Any other pending composition
+* finalises the established way (top candidate, else
+* raw).
 */
-private fun onCandidateFlickSpace() {
+private fun onJapaneseSpaceKey() {
 when {
 composing.isNotEmpty() && composing.any { it.isLetter()} -> {
 if (activeSplit != null) clearSplitAndRefresh()
