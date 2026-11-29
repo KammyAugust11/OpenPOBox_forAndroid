@@ -10,6 +10,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.util.TypedValue
+import android.text.InputType
 import android.text.SpannableString
 import android.text.Spanned
 import android.text.style.ForegroundColorSpan
@@ -1292,7 +1293,40 @@ commitCandidate(0)
 finalizeComposingRaw()
 }
 }
-currentInputConnection?.commitText("\n", 1)
+sendEnterKey()
+}
+
+/**
+* Enter delivery, AOSP/OpenBoard style. When the editor
+* declares an action (send / go / search / next / done...)
+* and does not set IME_FLAG_NO_ENTER_ACTION, and the field
+* is not multi-line, perform that action: the app asked for
+* it (a search box submits, a chat box sends). Otherwise
+* send a KEYCODE_ENTER down/up pair, which is what a
+* physical keyboard and Gboard deliver: multi-line fields
+* (LINE's message input among them) turn it into a newline,
+* while a committed "\n" text is silently dropped by apps
+* that filter committed text - the newline never landed in
+* LINE that way.
+*/
+private fun sendEnterKey() {
+val ic = currentInputConnection?: return
+val info = currentInputEditorInfo
+val options = info?.imeOptions?: 0
+val action = options and EditorInfo.IME_MASK_ACTION
+val noEnterAction =
+options and EditorInfo.IME_FLAG_NO_ENTER_ACTION
+val multiLine = info!= null &&
+info.inputType and InputType.TYPE_TEXT_FLAG_MULTI_LINE != 0
+if (info!= null && noEnterAction == 0 &&!multiLine &&
+action!= EditorInfo.IME_ACTION_NONE &&
+action!= EditorInfo.IME_ACTION_UNSPECIFIED
+) {
+ic.performEditorAction(action)
+return
+}
+ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER))
+ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ENTER))
 }
 
 /**
@@ -2370,7 +2404,11 @@ var COLOR_SUBTEXT = Color.rgb(0x44, 0x44, 0x44)
 
 const val CANDIDATE_BAR_HEIGHT_DP = 56
 const val KEY_HEIGHT_DP = 52
-const val FLICK_THRESHOLD_DP = 24
+// 12dp of upward travel arms a flick: at the previous 24dp
+// (nearly half the key height) a short, quick flick-up on
+// the confirm key often ended before the threshold was
+// crossed and the newline flick did not register.
+const val FLICK_THRESHOLD_DP = 12
 const val FLICK_PREVIEW_DP = 56
 const val REPEAT_INITIAL_DELAY_MS = 400L
 const val REPEAT_INTERVAL_MS = 50L
