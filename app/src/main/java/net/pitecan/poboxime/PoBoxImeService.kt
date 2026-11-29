@@ -100,11 +100,24 @@ val word: String,
 val engineIndex: Int? = null,
 val learnPattern: String? = null,
 /** The candidate's dictionary reading (engine candidates only). */
-val pattern: String? = null
+val pattern: String? = null,
+/**
+* For a segmentation composite: the (word, reading) pieces
+* it is built from, whose readings concatenate to the
+* searched pattern. Committing registers the composite
+* under that full reading (see learnSelection).
+*/
+val segments: List<Pair<String, String>>? = null
 )
 
 private val composing = StringBuilder()
 private var candidates: List<DisplayCandidate> = emptyList()
+
+/** Segmentation scorer and a one-entry result cache (see
+* segmentedCandidates). */
+private val segmentScorer: SegmentScorer = HeuristicSegmentScorer()
+private var segCachePattern: String? = null
+private var segCacheResult: List<DisplayCandidate> = emptyList()
 private var currentSurface = Surface.LETTERS
 
 /**
@@ -1577,6 +1590,18 @@ refreshCandidates()
 private fun learnSelection(dc: DisplayCandidate) {
 when {
 dc.engineIndex!= null -> PoBoxEngine.select(dc.engineIndex)
+dc.segments != null -> {
+// A segmentation composite: register the whole phrase
+// under the pieces' concatenated reading (the searched
+// pattern), so the next exact search on that reading
+// finds it as a dictionary word and it ranks as an
+// exact match. The pieces themselves are already
+// dictionary words and need no registration.
+PoBoxEngine.register(
+dc.word, dc.segments.joinToString("") { it.second }
+)
+PoBoxEngine.setContext(dc.word)
+}
 dc.learnPattern!= null -> {
 PoBoxEngine.register(dc.word, dc.learnPattern)
 PoBoxEngine.setContext(dc.word)
@@ -1828,10 +1853,12 @@ candidates = emptyList()
 // run on the head pattern; the display still shows
 // the whole composition.
 val pattern = effectivePattern()
-// Partial candidates （部分確定） are gathered FIRST: the
-// main search must run last, because select() indices refer
-// to the engine's most recent search result.
+// Auxiliary searches (partial candidates, segmentation)
+// are gathered FIRST: the main search must run last,
+// because select() indices refer to the engine's most
+// recent search result.
 val partials = partialCandidates(pattern)
+val segmented = segmentedCandidates(pattern)
 val main = PoBoxEngine.searchWithPatterns(pattern, prefixMode =!directMode)
 val mainDc = main.mapIndexed { i, (w, p) ->
 DisplayCandidate(w, engineIndex = i, pattern = p)
@@ -1842,7 +1869,7 @@ DisplayCandidate(w, engineIndex = i, pattern = p)
 candidates = if (pattern.all { it.isDigit()}) {
 assembleInEngineOrder(mainDc, partials, pattern)
 } else {
-assembleRanked(mainDc, partials, pattern)
+assembleRanked(mainDc, partials, pattern, segmented)
 }
 }
 renderCandidates()
@@ -1891,6 +1918,15 @@ return n
 *    hiragana form leads instead (see the promotion note in
 *    the code: kana-written dictionary words are
 *    indistinguishable from that fallback);
+* 1b. segmentation composites (2-3 dictionary pieces tiling
+*    the whole pattern, see Segmentation.kt) rank right
+*    below the exact group: they convert the whole pattern
+*    but a single dictionary word still wins. Exception: in
+*    the okurigana scenario, when the best segmentation is
+*    a word the main search already produced (the engine's
+*    own composite - 気がする for "kigasuru"), the two agree
+*    and the remaining composites rank below the middle
+*    group instead (see the placement note in the code);
 * 2. remaining dictionary candidates by reading coverage
 *    (how much of the pattern their dictionary reading
 *    matches), longest coverage first, engine order within
@@ -1928,15 +1964,23 @@ return n
 private fun assembleRanked(
 main: List<DisplayCandidate>,
 partials: List<DisplayCandidate>,
-pattern: String
+pattern: String,
+segmented: List<DisplayCandidate>
 ): List<DisplayCandidate> {
 val variants = formVariants(pattern)
 val variantSet = variants.toSet()
 val fallbacks = main.filter { it.word in variantSet}
 val dicts = main.filter { it.word !in variantSet}
 if (dicts.isEmpty()) {
-val list = fallbacks.toMutableList()
+// No dictionary candidate at all: a segmentation
+// composite is the only real conversion on offer, so
+// it leads, ahead of the kana form fallbacks.
 val seen = main.map { it.word}.toMutableSet()
+val list = mutableListOf<DisplayCandidate>()
+for (sc in segmented) {
+if (seen.add(sc.word)) list.add(sc)
+}
+list.addAll(fallbacks)
 for (pc in partials) {
 if (seen.add(pc.word)) list.add(pc)
 }
@@ -1982,12 +2026,29 @@ val middle = dicts.filter { it !in exact && it !in demotedGroup}
 val promoted = if (exact.isEmpty() &&
 !(okuriganaScenario && middle.isNotEmpty()))
 fallbacks.firstOrNull { it.word == variants[0]} else null
+// Segmentation placement (see point 1b in the doc): the
+// composites rank below the exact group - except in the
+// okurigana scenario, when the best segmentation is a
+// word the main search already produced: the engine's
+// own composite and the segmenter agree on the answer,
+// so the remaining composites (variants of it the engine
+// did not choose) rank below the middle group instead of
+// above it. Composites duplicating a main candidate are
+// dropped either way.
+val mainWords = main.map { it.word}.toSet()
+val segBest = segmented.firstOrNull()?.word
+val segAfterMiddle = okuriganaScenario && middle.isNotEmpty() &&
+segBest != null && segBest in mainWords
+val segHere = segmented.filter { it.word !in mainWords}
 val list = mutableListOf<DisplayCandidate>()
 list.addAll(exact)
+if (!segAfterMiddle) list.addAll(segHere)
 if (promoted != null) list.add(promoted)
 list.addAll(middle)
+if (segAfterMiddle) list.addAll(segHere)
 list.addAll(fallbacks.filter { it !== promoted})
 val seen = main.map { it.word}.toMutableSet()
+seen.addAll(segHere.map { it.word})
 for (pc in partials) {
 if (seen.add(pc.word)) list.add(pc)
 }
@@ -2020,6 +2081,36 @@ if (head.any { it in 'ぁ'..'ゖ'}) continue
 return j + 1
 }
 return null
+}
+
+/**
+* Segmentation composites for [pattern] (see
+* Segmentation.kt): 2-3 dictionary-verified pieces tiling
+* the whole pattern, for long inputs the word-by-word
+* search cannot convert （無事に言えた for "bujiniieta").
+* With a cursor split active, [pattern] is the head pattern
+* before the cursor, so segmentation works on the head and
+* the commit consumes exactly that head - the split flow
+* needs no special case. Predictive mode only, like
+* partial candidates. Results are cached per pattern:
+* refreshes also happen on cursor moves that leave the
+* pattern unchanged, and the span searches are the most
+* expensive auxiliary work in a refresh.
+*/
+private fun segmentedCandidates(pattern: String): List<DisplayCandidate> {
+if (directMode || englishMode) return emptyList()
+if (pattern == segCachePattern) return segCacheResult
+val result = Segmenter.segment(pattern, segmentScorer) { span ->
+PoBoxEngine.searchWithPatterns(span, prefixMode = false)
+}.map { sc ->
+DisplayCandidate(
+sc.word,
+segments = sc.pieces.map { it.word to it.reading }
+)
+}
+segCachePattern = pattern
+segCacheResult = result
+return result
 }
 
 /**
