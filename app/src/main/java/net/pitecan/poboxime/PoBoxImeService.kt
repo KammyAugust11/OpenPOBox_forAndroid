@@ -641,10 +641,11 @@ val bottom = LinearLayout(this).apply {
 orientation = LinearLayout.HORIZONTAL
 gravity = Gravity.CENTER
 }
-// Language mode key (bottom-left): tap toggles Japanese
-// QWERTY <-> English QWERTY; the label shows the current mode.
+// Mode key (bottom-left): cycles Japanese -> English ->
+// numeric pad -> Japanese (see cycleInputMode); the label
+// shows the current mode.
 bottom.addView(
-plainKey(if (englishMode) "A" else "あ", function = true) { toggleEnglishMode()}
+plainKey(if (englishMode) "A" else "あ", function = true) { cycleInputMode()}
 // plainKey returns View; the underlying key is a Button.
 .also { modeKeyView = it as TextView}
 )
@@ -705,7 +706,11 @@ gravity = Gravity.CENTER
 last.addView(plainKey("記号", function = true) { showSurface(Surface.SYMBOLS)})
 last.addView(plainKey("0") { onNumpadDigit('0')})
 last.addView(plainKey("顔", function = true) { showSurface(Surface.KAOMOJI)})
-last.addView(plainKey("ABC", function = true) { showSurface(Surface.LETTERS)})
+// The mode key takes the old ABC slot on the numeric pad:
+// the pad is the numeric mode of the three-way cycle, and
+// its key (labelled with the current mode) cycles back to
+// Japanese.
+last.addView(plainKey("数", function = true) { cycleInputMode()})
 layout.addView(last)
 return layout
 }
@@ -962,6 +967,40 @@ formOverride = null
 formOverrideIndex = -1
 composing.append(ch)
 if (englishMode) refreshEnglishComposing() else refreshCandidates()
+}
+
+/**
+* Mode key: a three-way cycle - Japanese letters -> English
+* letters -> numeric pad -> Japanese letters. The numeric
+* pad is a mode of its own in the cycle (its key sits in the
+* pad's old ABC slot and is labelled 数）; the 123 key remains
+* as a direct shortcut to the pad. Symbols and kaomoji are
+* not part of the cycle: they are reached from the pad's
+* 記号/顔 keys as before. Pending compositions are finalised
+* by the transitions themselves (toggleEnglishMode for
+* Japanese -> English, showSurface for the pad transitions).
+*/
+private fun cycleInputMode() {
+when {
+currentSurface == Surface.NUMPAD -> {
+// Numeric -> Japanese letters.
+if (englishMode) {
+englishMode = false
+getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
+.putBoolean(PREF_ENGLISH_MODE, false).apply()
+modeKeyView?.text = "あ"
+updateModeRowKeys()
+}
+showSurface(Surface.LETTERS)
+}
+currentSurface == Surface.LETTERS && englishMode ->
+// English -> numeric pad.
+showSurface(Surface.NUMPAD)
+currentSurface == Surface.LETTERS ->
+// Japanese -> English.
+toggleEnglishMode()
+else -> Unit // symbols/kaomoji have no mode key
+}
 }
 
 /**
