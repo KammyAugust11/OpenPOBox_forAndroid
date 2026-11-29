@@ -83,6 +83,11 @@ class SettingsActivity : Activity() {
             layoutParams = rowParams(pad)
         })
         layout.addView(TextView(this).apply {
+            text = "入力が重く感じたら、この画面の数字をそのまま教えてください。" +
+                "とくに下の「遅かった候補更新」にある【何文字のときに何ms】が分かると、原因を特定できます。"
+            layoutParams = rowParams(pad / 2)
+        })
+        layout.addView(TextView(this).apply {
             text = perfSummaryText()
             layoutParams = rowParams(pad / 2)
         })
@@ -123,6 +128,17 @@ class SettingsActivity : Activity() {
             sb.append("最大: ").append(ms(agg.maxMs)).append('\n')
             sb.append("直近平均: ").append(ms(agg.recentAvgMs)).append('\n')
             sb.append("50ms超え: ").append(agg.slowCount).append(" 回\n")
+            sb.append("パターン長（ローマ字の文字数）ごと:\n")
+            for (b in agg.bands) {
+                sb.append("  ").append(b.label).append(": ")
+                if (b.count == 0L) {
+                    sb.append("記録なし\n")
+                } else {
+                    sb.append(b.count).append(" 回 / 最大 ")
+                        .append(ms(b.maxMs)).append(" / 平均 ")
+                        .append(ms(b.avgMs)).append('\n')
+                }
+            }
         }
 
         val events = PerfStats.slowEvents()
@@ -131,16 +147,28 @@ class SettingsActivity : Activity() {
             sb.append("（記録なし）\n")
         } else {
             for (e in events) {
-                sb.append(timeFmt.format(Date(e.whenMs))).append('\n')
                 if (e.kind == "context") {
+                    sb.append(timeFmt.format(Date(e.whenMs)))
                     sb.append("  確定後のつながり候補  合計 ").append(ms(e.totalMs))
                     sb.append("（検索 ").append(ms(e.mainMs)).append("）\n")
                 } else {
-                    sb.append("  合計 ").append(ms(e.totalMs))
-                    sb.append("  パターン長 ").append(e.patternLength).append('\n')
+                    // Pattern length first: it is the number
+                    // that identifies the stall condition.
+                    sb.append("【").append(e.patternLength).append("文字】 合計 ")
+                        .append(ms(e.totalMs)).append("  ")
+                        .append(timeFmt.format(Date(e.whenMs))).append('\n')
                     sb.append("  本検索 ").append(ms(e.mainMs))
-                    sb.append(" / 補助（部分＋区切り） ").append(ms(e.auxMs))
-                    sb.append("・検索 ").append(e.auxSearches).append(" 回")
+                    if (e.segMs < 0) {
+                        // Recorded by the previous build: the
+                        // auxiliary figure was not split yet.
+                        sb.append(" / 補助（部分＋区切り） ").append(ms(e.partMs))
+                        sb.append("・検索 ").append(e.partSearches).append(" 回")
+                    } else {
+                        sb.append(" / 部分 ").append(ms(e.partMs))
+                        sb.append("・検索 ").append(e.partSearches).append(" 回")
+                        sb.append(" / 区切り検知 ").append(ms(e.segMs))
+                        sb.append("・検索 ").append(e.segSearches).append(" 回")
+                    }
                     if (e.firstSinceStart) sb.append(" / 起動後初回")
                     sb.append('\n')
                 }
