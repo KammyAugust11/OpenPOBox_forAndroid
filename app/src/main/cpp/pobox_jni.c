@@ -28,10 +28,12 @@
  * without revisiting this.
  */
 #include <jni.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "engine/poboxlib.h"
 #include "engine/romakana.h"
+#include "engine/pbconv.h"
 
 /* Defined in engine/poboxlib.c: converts the engine's own
  * EUC-JP kana output to UTF-8, so strings crossing this bridge
@@ -65,6 +67,45 @@ static int main_dict_entries = -2;
 #define CONTEXT_MAX 199
 static unsigned char contextbuf[CONTEXT_MAX + 1];
 static int contextlen = 0;
+
+/*
+ * Saving the learning dictionary.
+ *
+ * It used to be written only by nativeClose, i.e. from the IME
+ * service's onDestroy - which Android does not reliably call (the
+ * process is simply killed when memory is needed, on reboot, on
+ * an app update).  Everything learned since the process started
+ * was lost each time, so learning rarely survived.  It is now
+ * also saved whenever the keyboard is hidden (nativeSaveLearning).
+ *
+ * The save is skipped when nothing was learned since the last one
+ * (the dictionary's generation is unchanged), and it is atomic:
+ * written to a temporary file that then replaces the real one, so
+ * a kill in mid-write cannot leave a truncated dictionary behind.
+ * The learning dictionary is dictionary 0 (see nativeInit).
+ */
+static int learn_saved_generation = -1;
+
+static int save_learning(void) {
+    int gen = pobox_internal_generation(0);
+    if (gen == learn_saved_generation) return 0;
+    char *real = learndic.name;
+    if (!real) return -1;
+    size_t len = strlen(real);
+    char *tmp = (char *)malloc(len + 8);
+    if (!tmp) return -1;
+    memcpy(tmp, real, len);
+    memcpy(tmp + len, ".tmp", 5);
+    /* pobox_save writes to the dictionary's own file name. */
+    learndic.name = tmp;
+    int r = pobox_save(&learndic);
+    learndic.name = real;
+    if (r == 0 && rename(tmp, real) != 0) r = -1;
+    if (r != 0) remove(tmp);
+    free(tmp);
+    if (r == 0) learn_saved_generation = gen;
+    return r;
+}
 
 /* Copy a jbyteArray into a NUL-terminated malloc'd buffer. */
 static unsigned char *dup_bytes(JNIEnv *env, jbyteArray arr) {
@@ -125,6 +166,11 @@ Java_net_pitecan_poboxime_PoBoxEngine_nativeInit(JNIEnv *env, jobject thiz,
             }
         }
     }
+    /* Build the sentence converter's kana index over the
+     * dictionaries just loaded (see engine/pbconv.c). */
+    pbconv_prepare();
+    /* What is in memory now is what is on disk. */
+    learn_saved_generation = pobox_internal_generation(0);
     contextbuf[0] = '\0';
     contextlen = 0;
     initialized = 1;
@@ -224,35 +270,151 @@ Java_net_pitecan_poboxime_PoBoxEngine_nativeRegister(JNIEnv *env, jobject thiz,
 
 /*
  * Progressive romaji -> kana conversion for the composing display,
- * using the engine's own Roma2Kana table (romakana_he.c) so the
+ * using the engine's own Roma2Kana table and rules so the
  * composing text always matches the kana the engine itself would
  * offer as candidates.  Unconvertible tail characters are left as
- * romaji by Roma2Kana, which is exactly the progressive look.
+ * romaji, which is exactly the progressive look.
  *
- * Roma2Kana copies its input into a fixed 50-byte buffer, so long
- * inputs are returned unchanged instead of being converted.
+ * This used to call Roma2Kana() directly and gave up beyond 45
+ * characters (Roma2Kana worked in a fixed 50-byte buffer), so a
+ * long composition suddenly turned back into romaji.  It now goes
+ * through pbconv_roma2kana_utf8(): the same table and rules
+ * (checked against Roma2Kana over the whole dictionary) without
+ * the length limit, up to PBCONV_MAXROMA characters.
  */
 JNIEXPORT jbyteArray JNICALL
 Java_net_pitecan_poboxime_PoBoxEngine_nativeRoma2Kana(JNIEnv *env, jobject thiz,
                                                       jbyteArray romaji) {
-    static RomaKana *table = NULL;
-    if (!table) table = InitRomaTable();
     unsigned char *roma = dup_bytes(env, romaji);
     if (!roma) return NULL;
     jsize len = (*env)->GetArrayLength(env, romaji);
-    if (len <= 0 || len > 45 || !table) {
+    if (len <= 0 || len > PBCONV_MAXROMA) {
         jbyteArray out = to_bytes(env, roma);
         free(roma);
         return out;
     }
-    unsigned char kana[256];
-    unsigned char kana_utf8[3 * 256];
-    Roma2Kana(roma, kana, table);
+    /* Up to two kana (6 bytes of UTF-8) per romaji character. */
+    unsigned char *kana_utf8 = (unsigned char *)malloc(6 * (size_t)len + 16);
+    if (!kana_utf8) {
+        jbyteArray out = to_bytes(env, roma);
+        free(roma);
+        return out;
+    }
+    pbconv_roma2kana_utf8(roma, kana_utf8, 6 * (int)len + 16);
     free(roma);
-    /* Roma2Kana emits EUC-JP; convert so the Kotlin side only
-     * ever receives UTF-8 from the engine. */
-    pobox_euc_to_utf8(kana, kana_utf8, sizeof(kana_utf8));
-    return to_bytes(env, kana_utf8);
+    jbyteArray out = to_bytes(env, kana_utf8);
+    free(kana_utf8);
+    return out;
+}
+
+/*
+ * Sentence conversion (engine/pbconv.c): splits a reading made of
+ * several words into dictionary words and returns the best whole
+ * conversions plus the candidates for the first segment.
+ *
+ * Result layout: element 0 is "1" when the conversions should be
+ * shown ahead of the predictive candidates, "0" otherwise; then
+ * four elements per candidate:
+ *   word (UTF-8),
+ *   kind ("0" whole reading, "2" first segment only),
+ *   number of romaji characters of the input it consumes,
+ *   its segments' readings joined by TAB (what select will learn).
+ */
+JNIEXPORT jobjectArray JNICALL
+Java_net_pitecan_poboxime_PoBoxEngine_nativeConvert(JNIEnv *env, jobject thiz,
+                                                    jbyteArray pattern) {
+    if (!initialized) return NULL;
+    unsigned char *pat = dup_bytes(env, pattern);
+    if (!pat) return NULL;
+    int n = pbconv_convert(pat, contextbuf);
+    free(pat);
+    if (n < 0) n = 0;
+
+    jclass byteArrayClass = (*env)->FindClass(env, "[B");
+    jobjectArray result = (*env)->NewObjectArray(env, 1 + 4 * n, byteArrayClass, NULL);
+    if (!result) return NULL;
+    jbyteArray lead = to_bytes(env, (const unsigned char *)(pbconv_leads() ? "1" : "0"));
+    (*env)->SetObjectArrayElement(env, result, 0, lead);
+    (*env)->DeleteLocalRef(env, lead);
+    for (int i = 0; i < n; i++) {
+        char num[32];
+        jbyteArray a;
+
+        a = to_bytes(env, pbconv_cand_word(i));
+        (*env)->SetObjectArrayElement(env, result, 1 + 4 * i, a);
+        (*env)->DeleteLocalRef(env, a);
+
+        snprintf(num, sizeof(num), "%d", pbconv_cand_kind(i));
+        a = to_bytes(env, (const unsigned char *)num);
+        (*env)->SetObjectArrayElement(env, result, 2 + 4 * i, a);
+        (*env)->DeleteLocalRef(env, a);
+
+        snprintf(num, sizeof(num), "%d", pbconv_cand_consumed(i));
+        a = to_bytes(env, (const unsigned char *)num);
+        (*env)->SetObjectArrayElement(env, result, 3 + 4 * i, a);
+        (*env)->DeleteLocalRef(env, a);
+
+        /* Readings of the learnable segments, TAB-separated. */
+        int nseg = pbconv_cand_nsegs(i);
+        size_t cap = 1;
+        for (int s = 0; s < nseg; s++)
+            cap += strlen((const char *)pbconv_seg_reading(i, s)) + 1;
+        char *joined = (char *)malloc(cap);
+        if (joined) {
+            joined[0] = '\0';
+            for (int s = 0; s < nseg; s++) {
+                if (!pbconv_seg_learnable(i, s)) continue;
+                if (joined[0]) strcat(joined, "\t");
+                strcat(joined, (const char *)pbconv_seg_reading(i, s));
+            }
+        }
+        a = to_bytes(env, (const unsigned char *)(joined ? joined : ""));
+        free(joined);
+        (*env)->SetObjectArrayElement(env, result, 4 + 4 * i, a);
+        (*env)->DeleteLocalRef(env, a);
+    }
+    return result;
+}
+
+/*
+ * Learning for a candidate of the most recent nativeConvert:
+ * every dictionary segment is registered in the learning
+ * dictionary the way pobox_select() registers a selected
+ * candidate - the word under its reading, plus the pair
+ * (previous word -> word) as a context entry - so both the
+ * predictive search and the next conversion prefer it.  The
+ * context then moves on to the last segment, as nativeSelect
+ * does for a single word.  Must be called before the next
+ * nativeConvert (the index refers to that result).
+ */
+JNIEXPORT void JNICALL
+Java_net_pitecan_poboxime_PoBoxEngine_nativeConvertSelect(JNIEnv *env, jobject thiz,
+                                                          jint index) {
+    if (!initialized) return;
+    int nseg = pbconv_cand_nsegs(index);
+    for (int s = 0; s < nseg; s++) {
+        const unsigned char *w = pbconv_seg_word(index, s);
+        const unsigned char *r = pbconv_seg_reading(index, s);
+        if (!*w) continue;
+        /* Copies: pobox_regword reorders the learning dictionary,
+         * which invalidates nothing here, but the context buffer
+         * must not alias the string being registered. */
+        unsigned char ctx[CONTEXT_MAX + 1];
+        strcpy((char *)ctx, (char *)contextbuf);
+        if (pbconv_seg_learnable(index, s) && *r)
+            pobox_regword(&learndic, (unsigned char *)w, (unsigned char *)r, ctx);
+        strncpy((char *)contextbuf, (const char *)w, CONTEXT_MAX);
+        contextbuf[CONTEXT_MAX] = '\0';
+        contextlen = (int)strlen((char *)contextbuf);
+    }
+}
+
+/* Write the learning dictionary to disk if it changed since the
+ * last save (see save_learning). */
+JNIEXPORT jboolean JNICALL
+Java_net_pitecan_poboxime_PoBoxEngine_nativeSaveLearning(JNIEnv *env, jobject thiz) {
+    if (!initialized) return JNI_FALSE;
+    return save_learning() == 0 ? JNI_TRUE : JNI_FALSE;
 }
 
 /* The bundled dictionary's loaded entry count, recorded by
@@ -265,7 +427,7 @@ Java_net_pitecan_poboxime_PoBoxEngine_nativeMainDictEntries(JNIEnv *env, jobject
 JNIEXPORT void JNICALL
 Java_net_pitecan_poboxime_PoBoxEngine_nativeClose(JNIEnv *env, jobject thiz) {
     if (!initialized) return;
-    pobox_usedict(NULL);    /* saves the learning dictionary, as "0" does */
+    save_learning();
     pobox_finish();
     initialized = 0;
     main_dict_entries = -2;

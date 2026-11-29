@@ -91,17 +91,27 @@ private enum class Surface { LETTERS, NUMPAD, SYMBOLS, KAOMOJI}
 * PoBoxEngine.select(), whose index refers to that search's
 * result list (any later search would invalidate it, so the main
 * search always runs LAST when a refresh performs several).
-* [learnPattern] is set for partial candidates produced by an
-* earlier auxiliary search: committing registers the word with
-* that reading instead. Both null means a client-generated form
-* variant (英数カナ), committed without learning.
+* [learnPattern] is set for a candidate that is learned by
+* word+reading instead (PoBoxEngine.register).
+* [convIndex] is set for a sentence-conversion candidate
+* (PoBoxEngine.convert): it is learned through
+* PoBoxEngine.convertSelect(), whose index refers to the most
+* recent convert() result, and [consumedRaw] says how many
+* characters of the raw composition it stands for - the whole
+* searched pattern for a whole conversion, a prefix for a
+* first-segment candidate, which commits its word and leaves
+* the rest composing. All three null means a client-generated
+* form variant (英数カナ), committed without learning.
 */
 private data class DisplayCandidate(
 val word: String,
 val engineIndex: Int? = null,
 val learnPattern: String? = null,
 /** The candidate's dictionary reading (engine candidates only). */
-val pattern: String? = null
+val pattern: String? = null,
+val convIndex: Int? = null,
+val convReadings: List<String> = emptyList(),
+val consumedRaw: Int? = null
 )
 
 private val composing = StringBuilder()
@@ -669,6 +679,10 @@ if (::keyboardContainer.isInitialized) showSurface(Surface.LETTERS)
 
 override fun onFinishInputView(finishingInput: Boolean) {
 hideFlickPreview()
+// The keyboard is going away: persist what was learned
+// (see PoBoxEngine.saveLearning - onDestroy cannot be
+// relied on for this).
+PoBoxEngine.saveLearning()
 super.onFinishInputView(finishingInput)
 }
 
@@ -1672,12 +1686,19 @@ currentInputConnection?.commitText(" ", 1)
 private fun commitCandidate(index: Int) {
 val dc = candidates.getOrNull(index)?: return
 // How much of the romaji pattern this candidate consumes:
-// a partial candidate consumes its own reading (a prefix
-// of the searched pattern); anything else consumes the
-// whole searched pattern - which, with a cursor split
-// active, is only the head pattern before the cursor.
+// a conversion candidate says so itself, as a character
+// count of the raw composition (a first-segment candidate
+// consumes a prefix of it); a candidate learned by
+// word+reading consumes that reading; anything else
+// consumes the whole searched pattern - which, with a
+// cursor split active, is only the head pattern before the
+// cursor.
 val fullPattern = composing.toString()
-val consumed = dc.learnPattern?: effectivePattern()
+val consumed = when {
+dc.consumedRaw != null ->
+fullPattern.take(dc.consumedRaw.coerceIn(0, fullPattern.length))
+else -> dc.learnPattern?: effectivePattern()
+}
 val rest = if (fullPattern.startsWith(consumed)) {
 fullPattern.substring(consumed.length)
 } else {
@@ -1686,7 +1707,7 @@ fullPattern.substring(consumed.length)
 // composition commit below.
 ""
 }
-if (rest.isEmpty()) {
+if (rest.isEmpty() || consumed.isEmpty()) {
 // The whole composition is consumed: the established
 // flow - commit over the composing region, learn,
 // and offer the tsunagari next-word candidates.
@@ -1696,7 +1717,7 @@ clearComposing()
 showContextCandidates()
 return
 }
-// Partial consumption (a partial candidate, or any
+// Partial consumption (a first-segment candidate, or any
 // candidate tapped with the cursor inside the
 // composition): shrink the composing region to the
 // consumed part, commit the word over it, and keep
@@ -1723,13 +1744,18 @@ refreshCandidates()
 * dictionary -> front of the candidates next time). It
 * must be called while the engine's current candidate
 * list is still the one on display, i.e. before the next
-* search. Partial candidates (from an auxiliary search)
-* register by word+reading instead; form variants are
-* committed without learning.
+* search. Conversion candidates are learned segment by
+* segment through convertSelect() (which also moves the
+* next-word context to their last segment) - likewise
+* before the next convert(). Candidates carrying a
+* learnPattern register by word+reading instead; form
+* variants are committed without learning.
 */
 private fun learnSelection(dc: DisplayCandidate) {
 when {
 dc.engineIndex!= null -> PoBoxEngine.select(dc.engineIndex)
+dc.convIndex != null ->
+PoBoxEngine.convertSelect(dc.convIndex, dc.convReadings)
 dc.learnPattern!= null -> {
 PoBoxEngine.register(dc.word, dc.learnPattern)
 PoBoxEngine.setContext(dc.word)
@@ -2006,29 +2032,66 @@ candidates = emptyList()
 // PoBoxEngine.normalizePattern); the raw composition
 // stays untouched for the commit arithmetic, which
 // counts raw romaji characters.
-val pattern = PoBoxEngine.normalizePattern(effectivePattern())
+val rawPattern = effectivePattern()
+val pattern = PoBoxEngine.normalizePattern(rawPattern)
 perfPatternLen = pattern.length
-// Auxiliary searches (partial candidates) are gathered
-// FIRST: the main search must run last, because select()
-// indices refer to the engine's most recent search result.
+// Sentence conversion (see PoBoxEngine.convert): the
+// reading split into dictionary words. It runs on the RAW
+// pattern - it works on the kana the composition shows,
+// and its consumed counts are offsets into the raw
+// composition. It does not issue engine searches (it has
+// its own index), so it is recorded with 0 searches in
+// the "partial" slot of PerfStats, whose auxiliary exact
+// searches it replaces.
 val perfSearches0 = PoBoxEngine.searchCount
 val perfPartT0 = System.nanoTime()
-val partials = partialCandidates(pattern)
+val conversion = if (rawPattern.any { it.isLetter()}) {
+PoBoxEngine.convert(rawPattern)
+} else {
+null
+}
+val wholes = mutableListOf<DisplayCandidate>()
+val heads = mutableListOf<DisplayCandidate>()
+conversion?.candidates?.forEachIndexed { i, c ->
+val dc = DisplayCandidate(
+c.word, convIndex = i, convReadings = c.readings,
+consumedRaw = c.consumed
+)
+// First-segment candidates are a predictive-mode aid
+// (as the partial candidates they replace were); whole
+// conversions are offered in both modes.
+if (c.whole) wholes.add(dc) else if (!directMode) heads.add(dc)
+}
+val convLeads = conversion?.leads == true
 perfPartMs = (System.nanoTime() - perfPartT0) / 1_000_000.0
 perfPartSearches = (PoBoxEngine.searchCount - perfSearches0).toInt()
 val perfMainT0 = System.nanoTime()
-val main = PoBoxEngine.searchWithPatterns(pattern, prefixMode =!directMode)
-perfMainMs = (System.nanoTime() - perfMainT0) / 1_000_000.0
-val mainDc = main.mapIndexed { i, (w, p) ->
+// The engine search matches the pattern against single
+// dictionary readings. Past MAX_ENGINE_PATTERN characters
+// there is nothing left for it to find (no reading is
+// that long), yet every keystroke would still pay for
+// several full scans of the dictionary - which is what
+// makes long input lag. Its generated forms (kana and the
+// raw pattern) are produced locally instead; they carry
+// no engine index and are committed without learning.
+val mainDc = if (pattern.length > MAX_ENGINE_PATTERN) {
+PoBoxEngine.generatedCandidates(pattern).map { (w, p) ->
+DisplayCandidate(w, pattern = p)
+}
+} else {
+PoBoxEngine.searchWithPatterns(pattern, prefixMode =!directMode)
+.mapIndexed { i, (w, p) ->
 DisplayCandidate(w, engineIndex = i, pattern = p)
 }
+}
+perfMainMs = (System.nanoTime() - perfMainT0) / 1_000_000.0
 // Digit-only input is the numeric pad (postal codes): keep
 // the established presentation order there. Letter input is
 // ranked by reading coverage (see assembleRanked).
 candidates = if (pattern.all { it.isDigit()}) {
-assembleInEngineOrder(mainDc, partials, pattern)
+assembleInEngineOrder(mainDc, heads, pattern)
 } else {
-assembleRanked(mainDc, partials, pattern)
+assembleRanked(mainDc, wholes, convLeads, heads, pattern)
 }
 }
 renderCandidates()
@@ -2080,6 +2143,14 @@ return n
 /**
 * Ranked assembly for Japanese letter input. Presentation
 * order:
+* 0. when [convLeads]: the whole-sentence conversions
+*    ([wholes], best first). The converter sets convLeads
+*    when its best conversion is a better answer than any
+*    word that merely starts with the input - e.g. 今日は
+*    for "kyouha", ahead of both the rare exact word 教派
+*    and the predictions 脅迫... When it is not set (a
+*    frequent word starts with the input: "arigato" ->
+*    ありがとう), the conversions follow group 2 instead;
 * 1. dictionary candidates whose reading covers the whole
 *    typed pattern (exact matches first), engine order kept.
 *    If none exists, the candidate equal to the pattern's
@@ -2092,7 +2163,9 @@ return n
 *    the same coverage;
 * 3. kana form fallbacks (the pattern itself rendered as
 *    hiragana/katakana/romaji, engine- or client-generated);
-* 4. partial-commit candidates (longest prefix first);
+* 4. first-segment candidates ([partials]: the words that
+*    can start the reading, most plausible first - they
+*    commit their word and leave the rest composing);
 * 5. client-generated form variants not already present;
 * 6. demoted dictionary candidates: coverage of 2 or less
 *    against a pattern of 5+ characters - typically a short
@@ -2122,6 +2195,8 @@ return n
 */
 private fun assembleRanked(
 main: List<DisplayCandidate>,
+wholes: List<DisplayCandidate>,
+convLeads: Boolean,
 partials: List<DisplayCandidate>,
 pattern: String
 ): List<DisplayCandidate> {
@@ -2129,18 +2204,26 @@ val variants = formVariants(pattern)
 val variantSet = variants.toSet()
 val fallbacks = main.filter { it.word in variantSet}
 val dicts = main.filter { it.word !in variantSet}
-if (dicts.isEmpty()) {
-// No dictionary candidate at all: the kana form
-// fallbacks lead, then the partial candidates.
-val seen = main.map { it.word}.toMutableSet()
+// Every group is appended through add(): a word already
+// in the list is not repeated, and the first occurrence
+// (the higher-ranked group's object, with its own way of
+// learning) is the one that stays.
 val list = mutableListOf<DisplayCandidate>()
-list.addAll(fallbacks)
-for (pc in partials) {
-if (seen.add(pc.word)) list.add(pc)
+val seen = mutableSetOf<String>()
+fun add(dc: DisplayCandidate) {
+if (seen.add(dc.word)) list.add(dc)
 }
-for (variant in variants) {
-if (seen.add(variant)) list.add(DisplayCandidate(variant))
-}
+if (dicts.isEmpty()) {
+// No dictionary candidate at all. With a leading
+// conversion: conversions, then the kana form
+// fallbacks. Otherwise the fallbacks lead and the
+// conversions follow. Then the first-segment
+// candidates and the remaining form variants.
+if (convLeads) wholes.forEach { add(it)}
+fallbacks.forEach { add(it)}
+wholes.forEach { add(it)}
+partials.forEach { add(it)}
+for (variant in variants) add(DisplayCandidate(variant))
 return list
 }
 // Okurigana scenario: no direct dictionary hit exists (the
@@ -2180,19 +2263,19 @@ val middle = dicts.filter { it !in exact && it !in demotedGroup}
 val promoted = if (exact.isEmpty() &&
 !(okuriganaScenario && middle.isNotEmpty()))
 fallbacks.firstOrNull { it.word == variants[0]} else null
-val list = mutableListOf<DisplayCandidate>()
-list.addAll(exact)
-if (promoted != null) list.add(promoted)
-list.addAll(middle)
-list.addAll(fallbacks.filter { it !== promoted})
-val seen = main.map { it.word}.toMutableSet()
-for (pc in partials) {
-if (seen.add(pc.word)) list.add(pc)
-}
-for (variant in variants) {
-if (seen.add(variant)) list.add(DisplayCandidate(variant))
-}
-list.addAll(demotedGroup)
+if (convLeads) wholes.forEach { add(it)}
+exact.forEach { add(it)}
+if (promoted != null) add(promoted)
+// An okurigana composite is the engine's own guess at a
+// reading it found no word for; where a conversion
+// exists it is the better guess and goes first.
+if (okuriganaScenario) wholes.forEach { add(it)}
+middle.forEach { add(it)}
+wholes.forEach { add(it)}
+fallbacks.forEach { add(it)}
+partials.forEach { add(it)}
+for (variant in variants) add(DisplayCandidate(variant))
+demotedGroup.forEach { add(it)}
 return list
 }
 
@@ -2218,44 +2301,6 @@ if (head.any { it in 'ぁ'..'ゖ'}) continue
 return j + 1
 }
 return null
-}
-
-/**
-* Partial-commit candidates: words whose reading is a proper
-* prefix of the typed pattern (e.g. 今日 for "kyouha"), so the
-* head word can be committed first. Rules: predictive mode only;
-* up to 3 longest proper prefixes (length >= 2) that Roma2Kana
-* converts completely (a syllable boundary); exact search per
-* prefix, keeping only candidates whose dictionary pattern
-* equals the prefix; at most 10, longest prefix first.
-*/
-private fun partialCandidates(pattern: String): List<DisplayCandidate> {
-if (directMode || pattern.length < 4) return emptyList()
-val prefixes = mutableListOf<String>()
-for (len in pattern.length - 1 downTo 2) {
-val prefix = pattern.substring(0, len)
-val kana = PoBoxEngine.roma2Kana(prefix)
-// A syllable boundary: something actually converted and
-// nothing left in romaji. (Digit strings convert to
-// themselves and are excluded by the first condition.)
-if (kana!= prefix && kana.none { it in 'a'..'z' || it in 'A'..'Z'}) {
-prefixes.add(prefix)
-}
-if (prefixes.size >= 3) break
-}
-if (prefixes.isEmpty()) return emptyList()
-val result = mutableListOf<DisplayCandidate>()
-val seen = mutableSetOf<String>()
-for (prefix in prefixes) {
-val res = PoBoxEngine.searchExactWithPatterns(prefix)
-for ((w, p) in res) {
-if (p == prefix && w.isNotEmpty() && seen.add(w)) {
-result.add(DisplayCandidate(w, learnPattern = prefix))
-}
-}
-if (result.size >= 10) break
-}
-return result.take(10)
 }
 
 /**
@@ -2615,6 +2660,11 @@ var COLOR_KEY_STROKE = Color.rgb(0xAC, 0xB2, 0xB8)
 var COLOR_CHIP_SELECTED = Color.rgb(0xC6, 0xCC, 0xD1)
 var COLOR_TEXT = Color.rgb(0x21, 0x21, 0x21)
 var COLOR_SUBTEXT = Color.rgb(0x44, 0x44, 0x44)
+
+// Longest pattern handed to the engine's predictive search;
+// longer input is served by the sentence conversion alone
+// (see refreshCandidates).
+const val MAX_ENGINE_PATTERN = 32
 
 const val CANDIDATE_BAR_HEIGHT_DP = 56
 const val KEY_HEIGHT_DP = 52

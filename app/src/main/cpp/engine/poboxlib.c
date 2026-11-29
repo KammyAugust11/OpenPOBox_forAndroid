@@ -188,6 +188,7 @@ struct Dict {
 	// 
 	DicEntry *entry;	// 辞書データ
 	int nentries;		// 辞書のエントリ数
+	int generation;		// bumped on every change to entry[] (see pbconv.c)
 	int maxentries;		// 辞書サイズ。足りなくなるとmalloc()	で増やす
 #ifdef USESARY
 	//
@@ -281,6 +282,7 @@ POBOX_INT pobox_regent(POBoxDict *pbdict, POBOX_INT nth,
 	if(nth >= dict->nentries){
 		dict->nentries = nth + 1;
 	}
+	dict->generation++;
 
 	return 0;
 }
@@ -329,6 +331,7 @@ POBOX_INT pobox_delent(POBoxDict *pbdict, POBOX_INT nth)
 		dict->entry[i] = dict->entry[i+1];
 	}
 	dict->nentries--;
+	dict->generation++;
 
 	return 0;
 }
@@ -371,6 +374,7 @@ POBOX_INT pobox_usedict(POBoxDict *pbdict)
 			dict->entry = NULL;
 			dict->nentries = 0;
 			dict->maxentries = 0;
+			dict->generation = 0;
 			dict->poboxdict = pbdict;
 			f = fopen(pbdict->name,"r");
 			if(f == NULL) return -1;
@@ -433,6 +437,14 @@ POBOX_INT pobox_save(POBoxDict *pbdict)
 	int i;
 	UCHAR *c,*w,*p;
 	Dict *dict;
+
+	/* A read-only dictionary is never written back.  "Save all"
+	 * (pobox_usedict(NULL)) used to rewrite the bundled
+	 * dictionary too: megabytes of needless writing on every
+	 * shutdown, and the rewritten file differed in size from the
+	 * shipped one, so the app took it for a damaged copy and
+	 * extracted the dictionary again on the next start. */
+	if(pbdict == NULL || pbdict->readonly) return 0;
 
 	for(i=0;i<ndictionaries;i++){
 		dict = &(dictionaries[i]);
@@ -532,6 +544,7 @@ POBOX_INT pobox_regword(POBoxDict *pbdict, UCHAR *word,
 		for(j=i-1;j>=0;j--) dict->entry[j+1] = dict->entry[j];
 		dict->entry[0] = de;
 	}
+	dict->generation++;	/* entries were reordered */
 	return 0;
 }
 
@@ -566,6 +579,50 @@ POBOX_INT pobox_delword(POBoxDict *pbdict, UCHAR *word, UCHAR *pat)
 #endif
 	}
 	dict->nentries = j;
+	dict->generation++;
+	return 0;
+}
+
+/////////////////////////////////////////////////////////////////
+//
+//	Read-only dictionary access for the sentence converter
+//	(pbconv.c).  The converter builds its own kana-keyed index
+//	over the entries; "generation" changes whenever a
+//	dictionary's entry array is modified (registration,
+//	learning, deletion), which tells the converter that its
+//	index for that dictionary is stale.  Entry pointers stay
+//	valid until the generation changes.
+//
+/////////////////////////////////////////////////////////////////
+
+int pobox_internal_ndicts(void)
+{
+	return ndictionaries;
+}
+
+int pobox_internal_nentries(int d)
+{
+	if(d < 0 || d >= ndictionaries) return 0;
+	if(dictionaries[d].poboxdict->type != POBOXDICT_STANDARD) return 0;
+	return dictionaries[d].nentries;
+}
+
+int pobox_internal_generation(int d)
+{
+	if(d < 0 || d >= ndictionaries) return -1;
+	return dictionaries[d].generation;
+}
+
+int pobox_internal_entry(int d, int i, const unsigned char **pat,
+	const unsigned char **word, const unsigned char **context)
+{
+	DicEntry *e;
+	if(d < 0 || d >= ndictionaries) return -1;
+	if(i < 0 || i >= dictionaries[d].nentries) return -1;
+	e = &(dictionaries[d].entry[i]);
+	*pat = (const unsigned char*)e->pat;
+	*word = (const unsigned char*)e->word;
+	*context = (const unsigned char*)e->context;
 	return 0;
 }
 
@@ -878,7 +935,10 @@ search_impl(PoBoxSearchContext *ctx, UCHAR *pat, int nthreads)
 	int dicno;
 
 	UCHAR searchpat[1000];
-	UCHAR kana[MAXWORDLEN];
+	/* A pattern of up to 100 characters converts to up to 200
+	 * bytes of EUC-JP kana plus the NUL: MAXWORDLEN (200) was
+	 * one byte short for the longest input. */
+	UCHAR kana[2 * MAXWORDLEN];
 	UCHAR kana_utf8[3 * MAXWORDLEN];
 
 	Dict *dict;
@@ -975,7 +1035,6 @@ search_impl(PoBoxSearchContext *ctx, UCHAR *pat, int nthreads)
 
 	// Approximate search
 	for(dicno=0;dicno<ndictionaries && ctx->ncands < MAXCANDS; dicno++){
-printf("dictno = %d\n",dicno);
 		dict = &(dictionaries[dicno]);
 		if(dict->poboxdict->type == POBOXDICT_STANDARD){
 			/* Rebuild the search pattern per dictionary: the
@@ -998,7 +1057,6 @@ printf("dictno = %d\n",dicno);
 				scan_segment(ctx,dict,searchpat,0,SEG_ALL,kanjipat,nthreads);
 			}
 			// Simple okurigana search
-printf("okurigana == pat=[%s]\n",pat);
 			if(ctx->ncands == 0 && !ctx->exact && Roma2Kana(pat,kana,rktable)){
 				okurigana_segment(ctx,dict,pat,kanjipat,kana,nthreads);
 			}

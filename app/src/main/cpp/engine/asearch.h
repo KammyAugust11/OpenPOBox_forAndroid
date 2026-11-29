@@ -15,11 +15,23 @@
 
 #define ASEARCH_MAXCHAR 0x100
 
+//
+//	The pattern state is a bit vector with one bit per pattern
+//	character.  It used to be an unsigned int seeded at 0x4000
+//	(15 usable bits), so any pattern of 15+ characters produced
+//	acceptpat == 0 and could never match: long readings silently
+//	returned no dictionary candidate at all.  The state is now 64
+//	bits wide, seeded at the top bit: patterns of up to
+//	ASEARCH_MAXPATLEN characters match; the algorithm is unchanged.
+//
+typedef unsigned long long AsearchBits;
+#define ASEARCH_MAXPATLEN 63
+
 typedef struct {
 	int mismatch;
-	unsigned int epsilon;
-	unsigned int acceptpat;
-	unsigned int shiftpat[ASEARCH_MAXCHAR];
+	AsearchBits epsilon;
+	AsearchBits acceptpat;
+	AsearchBits shiftpat[ASEARCH_MAXCHAR];
 } AsearchState;
 
 void asearch_makepat_st(AsearchState *st, unsigned char *pattern, int ambig);

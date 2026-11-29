@@ -3,6 +3,10 @@ typedef struct {
 	unsigned char *kana;
 } RomaKana;
 
+/* Longest input Roma2Kana converts; the caller's kana buffer
+ * must hold 2 * ROMA2KANA_MAXLEN + 1 bytes (EUC-JP output). */
+#define ROMA2KANA_MAXLEN 255
+
 RomaKana *InitRomaTable();
 int Roma2Kana(unsigned char *roma, unsigned char *kana, RomaKana *rktable);
 

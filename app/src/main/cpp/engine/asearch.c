@@ -8,7 +8,7 @@
 //
 #include "asearch.h"
 
-#define INITPAT 0x4000
+#define INITPAT ((AsearchBits)1 << 63)
 #define MAXCHAR ASEARCH_MAXCHAR
 
 #define isupper(c) ((c) >= 'A' && (c) <= 'Z')
@@ -19,7 +19,7 @@
 void asearch_makepat_st(AsearchState *st, unsigned char *pat, int m)
 {
 	int i;
-	unsigned int mask = INITPAT;
+	AsearchBits mask = INITPAT;
 
 	st->mismatch = m;
 	st->epsilon = 0;
@@ -49,18 +49,18 @@ void asearch_makepat_st(AsearchState *st, unsigned char *pat, int m)
 
 int asearch_match_st(AsearchState *st, register unsigned char *text)
 {
-	register unsigned int i0 = INITPAT;
+	register AsearchBits i0 = INITPAT;
 #if MAXMISMATCH > 0
-	register unsigned int i1=0;
+	register AsearchBits i1=0;
 #endif
 #if MAXMISMATCH > 1
-	register unsigned int i2=0;
+	register AsearchBits i2=0;
 #endif
 #if MAXMISMATCH > 2
-	register unsigned int i3=0;
+	register AsearchBits i3=0;
 #endif
-	register unsigned int mask;
-	register unsigned int e = st->epsilon;
+	register AsearchBits mask;
+	register AsearchBits e = st->epsilon;
 
 	for(;*text;text++){
 		mask = st->shiftpat[*text];
@@ -85,10 +85,12 @@ int asearch_match_st(AsearchState *st, register unsigned char *text)
 #endif
 	}
 	switch(st->mismatch){
-		case 0: return (i0 & st->acceptpat);
-		case 1: return (i1 & st->acceptpat);
-		case 2: return (i2 & st->acceptpat);
-		case 3: return (i3 & st->acceptpat);
+		/* != 0: the result is an int, and the accepting bit of a
+		 * 64-bit state can lie above bit 31. */
+		case 0: return (i0 & st->acceptpat) != 0;
+		case 1: return (i1 & st->acceptpat) != 0;
+		case 2: return (i2 & st->acceptpat) != 0;
+		case 3: return (i3 & st->acceptpat) != 0;
 		default: return 0;
 	}
 }
