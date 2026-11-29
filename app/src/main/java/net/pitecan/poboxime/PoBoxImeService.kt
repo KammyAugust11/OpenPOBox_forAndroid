@@ -1214,6 +1214,7 @@ if (showingContextCandidates) {
 candidates = emptyList()
 showingContextCandidates = false
 renderCandidates()
+updateAssistKeys()
 PoBoxEngine.clearContext()
 }
 currentInputConnection?.deleteSurroundingText(1, 0)
@@ -1337,6 +1338,12 @@ assistToggle.text = assistMode.label
 */
 private fun possibleNextChars(): Set<Char>? {
 val prefix = composing.toString()
+// No pattern, no constraint: with an empty composing the
+// strip may be showing context candidates, but those
+// predict the next word, not the next keystroke - letting
+// their first letters dim the keyboard leaves a stale
+// "prediction" behind after commits and deletes.
+if (prefix.isEmpty()) return null
 val next = mutableSetOf<Char>()
 for (dc in candidates) {
 val p = dc.pattern?: continue
@@ -1721,6 +1728,9 @@ showingContextCandidates = false
 if (::candidateBar.isInitialized) candidateBar.removeAllViews()
 if (::readingLabel.isInitialized) readingLabel.text = ""
 currentInputConnection?.finishComposingText()
+// The composing is gone: drop any assist-keyboard
+// next-character constraints with it.
+updateAssistKeys()
 }
 
 // ---- flick keys ------------------------------------------------------
