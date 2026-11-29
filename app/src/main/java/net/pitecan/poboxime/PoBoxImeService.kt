@@ -1137,26 +1137,183 @@ val pattern = composing.toString()
 // to the engine's most recent search result.
 val partials = partialCandidates(pattern)
 val main = PoBoxEngine.searchWithPatterns(pattern, prefixMode =!directMode)
-val list = main.mapIndexed { i, (w, p) ->
+val mainDc = main.mapIndexed { i, (w, p) ->
 DisplayCandidate(w, engineIndex = i, pattern = p)
-}.toMutableList()
-val seen = main.map { it.first}.toMutableSet()
-// Order: main candidates, then partial candidates, then
-// client-generated form variants （英数カナ）, deduplicated
-// by word throughout.
-for (pc in partials) {
-if (seen.add(pc.word)) list.add(pc)
 }
-for (variant in formVariants(pattern)) {
-if (seen.add(variant)) list.add(DisplayCandidate(variant))
+// Digit-only input is the numeric pad (postal codes): keep
+// the established presentation order there. Letter input is
+// ranked by reading coverage (see assembleRanked).
+candidates = if (pattern.all { it.isDigit()}) {
+assembleInEngineOrder(mainDc, partials, pattern)
+} else {
+assembleRanked(mainDc, partials, pattern)
 }
-candidates = list
 }
 renderCandidates()
 updateAssistKeys()
 val display = displayComposing()
 readingLabel.text = display
 currentInputConnection?.setComposingText(display, 1)
+}
+
+/**
+* The pre-ranking assembly, kept for digit-only (numeric pad)
+* input: main candidates in engine order, then partial
+* candidates, then form variants, deduplicated by word. The
+* main search results are always kept in full - partial
+* candidates and variants only ever append.
+*/
+private fun assembleInEngineOrder(
+main: List<DisplayCandidate>,
+partials: List<DisplayCandidate>,
+pattern: String
+): List<DisplayCandidate> {
+val list = main.toMutableList()
+val seen = main.map { it.word}.toMutableSet()
+for (pc in partials) {
+if (seen.add(pc.word)) list.add(pc)
+}
+for (variant in formVariants(pattern)) {
+if (seen.add(variant)) list.add(DisplayCandidate(variant))
+}
+return list
+}
+
+/** Length of the common prefix of [a] and [b]. */
+private fun commonPrefixLength(a: String, b: String): Int {
+var n = 0
+while (n < a.length && n < b.length && a[n] == b[n]) n++
+return n
+}
+
+/**
+* Ranked assembly for Japanese letter input. Presentation
+* order:
+* 1. dictionary candidates whose reading covers the whole
+*    typed pattern (exact matches first), engine order kept.
+*    If none exists, the candidate equal to the pattern's
+*    hiragana form leads instead (see the promotion note in
+*    the code: kana-written dictionary words are
+*    indistinguishable from that fallback);
+* 2. remaining dictionary candidates by reading coverage
+*    (how much of the pattern their dictionary reading
+*    matches), longest coverage first, engine order within
+*    the same coverage;
+* 3. kana form fallbacks (the pattern itself rendered as
+*    hiragana/katakana/romaji, engine- or client-generated);
+* 4. partial-commit candidates (longest prefix first);
+* 5. client-generated form variants not already present;
+* 6. demoted dictionary candidates: coverage of 2 or less
+*    against a pattern of 5+ characters - typically a short
+*    stem entry wearing the rest of the pattern as kana,
+*    which reads as garbage next to real conversions.
+* Reordering only rearranges DisplayCandidate objects; each
+* keeps its engineIndex, so select() still refers to the
+* main search result it came from.
+*
+* Okurigana composites need special handling: the engine
+* emits them only when no dictionary candidate matched at
+* all, as (stem word + kana tail) with the *typed pattern*
+* as their pattern, so their coverage cannot be read off
+* the pattern directly. When every dictionary candidate in
+* the result has that composite shape, their true coverage
+* is the stem reading length, recovered from the word (see
+* okuriganaStemCoverage); for patterns of 5+ characters
+* they are fallback-grade by construction and are demoted
+* behind the kana fallbacks as a group.
+*/
+private fun assembleRanked(
+main: List<DisplayCandidate>,
+partials: List<DisplayCandidate>,
+pattern: String
+): List<DisplayCandidate> {
+val variants = formVariants(pattern)
+val variantSet = variants.toSet()
+val fallbacks = main.filter { it.word in variantSet}
+val dicts = main.filter { it.word !in variantSet}
+if (dicts.isEmpty()) {
+val list = fallbacks.toMutableList()
+val seen = main.map { it.word}.toMutableSet()
+for (pc in partials) {
+if (seen.add(pc.word)) list.add(pc)
+}
+for (variant in variants) {
+if (seen.add(variant)) list.add(DisplayCandidate(variant))
+}
+return list
+}
+// Okurigana scenario: no direct dictionary hit exists (the
+// engine gates okurigana generation on an empty result),
+// recognisable because every dictionary candidate carries
+// the typed pattern as its pattern AND has the composite
+// shape. If any candidate has a different pattern, or any
+// candidate lacks the shape, the result is a direct one
+// and patterns are true dictionary readings.
+val stemCoverage = HashMap<DisplayCandidate, Int>()
+val okuriganaScenario = dicts.all { it.pattern == pattern} &&
+dicts.all { dc ->
+val cov = okuriganaStemCoverage(dc.word, pattern)
+if (cov != null) stemCoverage[dc] = cov
+cov != null
+}
+fun coverage(dc: DisplayCandidate): Int =
+if (okuriganaScenario) stemCoverage[dc]?: 0
+else commonPrefixLength(dc.pattern?: "", pattern)
+fun demoted(dc: DisplayCandidate): Boolean =
+if (okuriganaScenario) pattern.length >= 5
+else pattern.length >= 5 && coverage(dc) <= 2
+val exact = dicts.filter { !okuriganaScenario && coverage(it) == pattern.length}
+// A dictionary word written in kana is string-identical to
+// the hiragana fallback of its own reading (e.g. the word
+// ちゃうの for the pattern "chauno"), so it classifies as
+// a fallback above. When no dictionary candidate covers the
+// whole pattern, promote the candidate equal to the
+// pattern's hiragana form to the head: it is either that
+// dictionary word or the literal input, and both belong
+// first when nothing converts the pattern better.
+val promoted = if (exact.isEmpty())
+fallbacks.firstOrNull { it.word == variants[0]} else null
+val demotedGroup = dicts.filter { it !in exact && demoted(it)}
+val middle = dicts.filter { it !in exact && it !in demotedGroup}
+.sortedByDescending { coverage(it)}
+val list = mutableListOf<DisplayCandidate>()
+list.addAll(exact)
+if (promoted != null) list.add(promoted)
+list.addAll(middle)
+list.addAll(fallbacks.filter { it !== promoted})
+val seen = main.map { it.word}.toMutableSet()
+for (pc in partials) {
+if (seen.add(pc.word)) list.add(pc)
+}
+for (variant in variants) {
+if (seen.add(variant)) list.add(DisplayCandidate(variant))
+}
+list.addAll(demotedGroup)
+return list
+}
+
+/**
+* If [word] looks like an okurigana composite for [pattern]
+* - a kana-free head (the dictionary stem word) followed by
+* a hiragana tail that is exactly the kana rendering of a
+* suffix of the pattern starting at a consonant (the stem
+* reading's last character, per the engine's okurigana
+* rule) - returns the stem reading length (the candidate's
+* true coverage). Otherwise null.
+*/
+private fun okuriganaStemCoverage(word: String, pattern: String): Int? {
+for (j in pattern.indices) {
+if (pattern[j] !in "bcdfghjklmpqrstvwxyz") continue
+val tail = PoBoxEngine.roma2Kana(pattern.substring(j))
+if (tail.isEmpty() || tail == pattern.substring(j)) continue
+if (tail.any { it !in 'ぁ'..'ゖ' && it != 'ー'}) continue
+if (!word.endsWith(tail)) continue
+val head = word.dropLast(tail.length)
+if (head.isEmpty()) continue
+if (head.any { it in 'ぁ'..'ゖ'}) continue
+return j + 1
+}
+return null
 }
 
 /**
