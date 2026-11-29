@@ -1802,7 +1802,10 @@ assistToggle.text = assistMode.label
 * whose readings do not extend the pattern).
 */
 private fun possibleNextChars(): Set<Char>? {
-val prefix = effectivePattern()
+// Candidate patterns are dictionary readings (canonical
+// form), so the typed prefix is canonicalised before the
+// startsWith comparison, as in refreshCandidates.
+val prefix = PoBoxEngine.normalizePattern(effectivePattern())
 // No pattern, no constraint: with an empty composing the
 // strip may be showing context candidates, but those
 // predict the next word, not the next keystroke - letting
@@ -1997,8 +2000,13 @@ candidates = emptyList()
 // converts only the part before the cursor, so the
 // search (and the partial candidates and the ranking)
 // run on the head pattern; the display still shows
-// the whole composition.
-val pattern = effectivePattern()
+// the whole composition. The pattern is canonicalised
+// to the dictionary's reading convention first ("nn"
+// typed for ん collapses to "n" - see
+// PoBoxEngine.normalizePattern); the raw composition
+// stays untouched for the commit arithmetic, which
+// counts raw romaji characters.
+val pattern = PoBoxEngine.normalizePattern(effectivePattern())
 perfPatternLen = pattern.length
 // Auxiliary searches (partial candidates) are gathered
 // FIRST: the main search must run last, because select()
