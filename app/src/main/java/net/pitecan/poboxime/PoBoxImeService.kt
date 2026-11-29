@@ -726,17 +726,17 @@ val last = LinearLayout(this).apply {
 orientation = LinearLayout.HORIZONTAL
 gravity = Gravity.CENTER
 }
-// 記号 key: tap opens the symbol palette, long-press opens
-// the kaomoji palette (the 顔 key below remains as well).
-last.addView(plainKey("記号", function = true,
-onLongPress = { showSurface(Surface.KAOMOJI)}) { showSurface(Surface.SYMBOLS)})
+// Bottom row: mode / 0 / kaomoji / symbols. The mode key
+// leads the row: the pad is the numeric mode of the
+// three-way cycle, and its key (labelled with the current
+// mode) cycles back to Japanese.
+last.addView(plainKey("数", function = true) { cycleInputMode()})
 last.addView(plainKey("0") { onNumpadDigit('0')})
 last.addView(plainKey("顔", function = true) { showSurface(Surface.KAOMOJI)})
-// The mode key takes the old ABC slot on the numeric pad:
-// the pad is the numeric mode of the three-way cycle, and
-// its key (labelled with the current mode) cycles back to
-// Japanese.
-last.addView(plainKey("数", function = true) { cycleInputMode()})
+// 記号 key: tap opens the symbol palette, long-press opens
+// the kaomoji palette (the 顔 key above remains as well).
+last.addView(plainKey("記号", function = true,
+onLongPress = { showSurface(Surface.KAOMOJI)}) { showSurface(Surface.SYMBOLS)})
 layout.addView(last)
 return layout
 }
