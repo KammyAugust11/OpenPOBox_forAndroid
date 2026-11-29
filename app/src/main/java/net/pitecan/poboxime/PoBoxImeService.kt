@@ -3,6 +3,7 @@ package net.pitecan.poboxime
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.StateListDrawable
 import android.inputmethodservice.InputMethodService
 import android.os.Handler
 import android.os.Looper
@@ -138,7 +139,13 @@ super.onDestroy()
 }
 
 override fun onCreateInputView(): View {
-val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL}
+val root = LinearLayout(this).apply {
+orientation = LinearLayout.VERTICAL
+// POBox Touch "Standard"-style calm light backdrop for the
+// whole input view (previously unset, so the keys floated
+// over whatever the app behind showed through).
+setBackgroundColor(COLOR_BG_ROOT)
+}
 
 // ---- Candidate strip (always visible, fixed height) ----
 // Left: the current reading (romaji pattern). Right: the
@@ -146,6 +153,7 @@ val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL}
 val strip = LinearLayout(this).apply {
 orientation = LinearLayout.HORIZONTAL
 gravity = Gravity.CENTER_VERTICAL
+setBackgroundColor(COLOR_BG_STRIP)
 layoutParams = LinearLayout.LayoutParams(
 LinearLayout.LayoutParams.MATCH_PARENT, dp(CANDIDATE_BAR_HEIGHT_DP)
 )
@@ -172,6 +180,13 @@ addView(candidateBar)
 }
 strip.addView(candidateScroll)
 root.addView(strip)
+// Hairline divider between the candidate strip and the keys.
+root.addView(View(this).apply {
+setBackgroundColor(COLOR_DIVIDER)
+layoutParams = LinearLayout.LayoutParams(
+LinearLayout.LayoutParams.MATCH_PARENT, dp(1)
+)
+})
 
 // ---- Switchable surfaces below the strip ----
 keyboardContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL}
@@ -434,12 +449,10 @@ LinearLayout.LayoutParams.MATCH_PARENT
 ).apply { setMargins(dp(3), dp(6), dp(3), dp(6))}
 background = GradientDrawable().apply {
 cornerRadius = dp(16).toFloat()
-setColor(
-if (selected) Color.rgb(0xC5, 0xE1, 0xF5)
-else Color.rgb(0xEE, 0xEE, 0xEE)
-)
+setColor(if (selected) COLOR_CHIP_SELECTED else COLOR_KEY_BG)
+setStroke(dp(1), COLOR_KEY_STROKE)
 }
-setTextColor(Color.BLACK)
+setTextColor(COLOR_TEXT)
 if (selected) typeface = Typeface.DEFAULT_BOLD
 setOnClickListener { onClick()}
 }
@@ -548,9 +561,10 @@ layoutParams = LinearLayout.LayoutParams(0, dp(KAOMOJI_CHIP_HEIGHT_DP), 1f)
 .apply { setMargins(dp(3), dp(3), dp(3), dp(3))}
 background = GradientDrawable().apply {
 cornerRadius = dp(8).toFloat()
-setColor(Color.rgb(0xEE, 0xEE, 0xEE))
+setColor(COLOR_KEY_BG)
+setStroke(dp(1), COLOR_KEY_STROKE)
 }
-setTextColor(Color.BLACK)
+setTextColor(COLOR_TEXT)
 // Kaomoji commit literally, exactly as registered.
 setOnClickListener { insertLiteral(entry)}
 }
@@ -643,7 +657,6 @@ candidateScroll.post { candidateScroll.scrollTo(0, 0)}
 }
 
 private fun candidateChip(index: Int, word: String): TextView {
-val first = index == 0
 return TextView(this).apply {
 text = word
 textSize = 16f
@@ -653,13 +666,15 @@ layoutParams = LinearLayout.LayoutParams(
 LinearLayout.LayoutParams.WRAP_CONTENT,
 LinearLayout.LayoutParams.MATCH_PARENT
 ).apply { setMargins(dp(3), dp(6), dp(3), dp(6))}
+// Uniform, understated chips like the original POBox Touch:
+// no special colour or bold for the first candidate (it is
+// still the space/commit target, just not shouted about).
 background = GradientDrawable().apply {
 cornerRadius = dp(8).toFloat()
-setColor(if (first) Color.rgb(0xC5, 0xE1, 0xF5) else Color.rgb(0xEE, 0xEE, 0xEE))
+setColor(COLOR_KEY_BG)
+setStroke(dp(1), COLOR_KEY_STROKE)
 }
-setTextColor(Color.BLACK)
-// The first candidate is the space/commit target: emphasise it.
-if (first) typeface = Typeface.DEFAULT_BOLD
+setTextColor(COLOR_TEXT)
 setOnClickListener { commitCandidate(index)}
 }
 }
@@ -705,8 +720,30 @@ return FlickKeyButton(flickLabel, onTap, onFlick, repeatable).apply {
 text = label
 setAllCaps(false)
 transformationMethod = null
+textSize = 16f
+setTextColor(COLOR_TEXT)
+// Custom key face instead of the stock Button drawing:
+// white rounded rect with a hairline stroke, darker while
+// pressed, flat grey when disabled (assist keyboards).
+background = keyBackground()
+stateListAnimator = null
+elevation = 0f
 layoutParams = LinearLayout.LayoutParams(0, dp(KEY_HEIGHT_DP), 1f)
 .apply { setMargins(dp(2), dp(2), dp(2), dp(2))}
+}
+}
+
+/** Fresh state-list key face (drawables must not be shared across keys). */
+private fun keyBackground(): StateListDrawable {
+fun face(fill: Int) = GradientDrawable().apply {
+cornerRadius = dp(6).toFloat()
+setColor(fill)
+setStroke(dp(1), COLOR_KEY_STROKE)
+}
+return StateListDrawable().apply {
+addState(intArrayOf(android.R.attr.state_pressed), face(COLOR_KEY_PRESSED))
+addState(intArrayOf(-android.R.attr.state_enabled), face(COLOR_KEY_DISABLED))
+addState(intArrayOf(), face(COLOR_KEY_BG))
 }
 }
 
@@ -811,11 +848,11 @@ val text = TextView(this).apply {
 text = label
 textSize = 26f
 gravity = Gravity.CENTER
-setTextColor(Color.BLACK)
+setTextColor(COLOR_TEXT)
 background = GradientDrawable().apply {
 cornerRadius = dp(10).toFloat()
-setColor(Color.rgb(0xFF, 0xF2, 0xCC))
-setStroke(dp(1), Color.GRAY)
+setColor(COLOR_KEY_BG)
+setStroke(dp(1), COLOR_KEY_STROKE)
 }
 }
 flickPreviewText = text
@@ -832,6 +869,17 @@ flickPreviewText = null
 }
 
 private companion object {
+// POBox Touch "Standard"-inspired calm light palette.
+val COLOR_BG_ROOT = Color.rgb(0xDC, 0xDE, 0xE1)
+val COLOR_BG_STRIP = Color.rgb(0xEC, 0xEE, 0xEF)
+val COLOR_DIVIDER = Color.rgb(0xB4, 0xB9, 0xBD)
+val COLOR_KEY_BG = Color.rgb(0xFF, 0xFF, 0xFF)
+val COLOR_KEY_PRESSED = Color.rgb(0xC6, 0xCC, 0xD1)
+val COLOR_KEY_DISABLED = Color.rgb(0xE4, 0xE7, 0xE9)
+val COLOR_KEY_STROKE = Color.rgb(0xAC, 0xB2, 0xB8)
+val COLOR_CHIP_SELECTED = Color.rgb(0xC6, 0xCC, 0xD1)
+val COLOR_TEXT = Color.rgb(0x21, 0x21, 0x21)
+
 const val CANDIDATE_BAR_HEIGHT_DP = 56
 const val KEY_HEIGHT_DP = 52
 const val FLICK_THRESHOLD_DP = 24
