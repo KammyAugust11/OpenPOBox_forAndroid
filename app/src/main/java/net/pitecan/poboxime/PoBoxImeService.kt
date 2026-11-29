@@ -16,418 +16,810 @@ import android.widget.Button
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.PopupWindow
+import android.widget.ScrollView
 import android.widget.TextView
 import java.io.File
 
 /**
- * POBox Touch-style IME for the OpenPOBox prototype.
- *
- * The design follows the POBox Touch interaction model, where the
- * candidate strip - not the key layout - is the centre of the UI:
- *
- *  1. The candidate strip is ALWAYS visible in a fixed-height row at
- *     the top of the input view, so the keyboard never resizes while
- *     typing. Candidates appear from the very first keystroke, before
- *     the reading is complete.
- *  2. Every keystroke re-runs the engine search in prefix/fuzzy mode
- *     (engine searchmode 0: non-exact; the engine's approximate
- *     matching is always active - see README). Partial readings and
- *     consonant skeletons therefore keep producing candidates.
- *  3. Candidates are large touch targets in a horizontally scrolling
- *     strip. Tapping one commits it immediately and moves on to the
- *     next input. The first candidate is highlighted: it is what the
- *     space/commit key accepts.
- *  4. Committing a candidate calls PoBoxEngine.select(), which makes
- *     the engine register the word (with its reading, and with the
- *     current context) in the learning dictionary and move it to the
- *     front of the dictionary, so it leads the candidate list next
- *     time the same reading is typed.
- *
- * Number input is by flick: the top letter row (q w e r t y u i o p)
- * carries digits (1 2 3 4 5 6 7 8 9 0) on flick-up, shown as a small
- * hint on each key and in a popup preview while the flick is engaged.
- * A digit flicked during composition first commits the top candidate
- * (the POBox way of finalising), then inserts the digit literally.
- *
- * The keyboard itself is intentionally minimal: code-generated QWERTY
- * rows, no settings UI. The candidate strip is the product here.
- */
-class PoBoxImeService : InputMethodService() {
+* POBox Touch-style IME for the OpenPOBox prototype.
+*
+* The design follows the POBox Touch interaction model, where the
+* candidate strip - not the key layout - is the centre of the UI:
+*
+* 1. The candidate strip is ALWAYS visible in a fixed-height row at
+* the top of the input view, so the keyboard never resizes while
+* typing. Candidates appear from the very first keystroke, before
+* the reading is complete.
+* 2. Every keystroke re-runs the engine search in prefix/fuzzy mode
+* (engine searchmode 0: non-exact; the engine's approximate
+* matching is always active - see README). Partial readings and
+* consonant skeletons therefore keep producing candidates.
+* 3. Candidates are large touch targets in a horizontally scrolling
+* strip. Tapping one commits it immediately and moves on to the
+* next input. The first candidate is highlighted: it is what the
+* space/commit key accepts.
+* 4. Committing a candidate calls PoBoxEngine.select(), which makes
+* the engine register the word (with its reading, and with the
+* current context) in the learning dictionary and move it to the
+* front of the dictionary, so it leads the candidate list next
+* time the same reading is typed.
+*
+* Below the strip there are four switchable surfaces:
+*
+* - LETTERS: minimal QWERTY rows. Numbers are by flick: the top
+* letter row (q w e r t y u i o p) carries digits (1 2 3 4 5 6 7 8
+* 9 0) on flick-up, shown as a small hint on each key and in a
+* popup preview while the flick is engaged. Good for a quick
+* single digit inside text.
+* - NUMPAD: a telephone-layout 10-key pad (1-9, 0, ".", ",", delete)
+* for runs of digits: phone numbers, amounts, postal codes.
+* - SYMBOLS: a grid of Japanese-typography symbols with category
+* filters (yakumono / units & operators / arrows & marks / all).
+* - KAOMOJI: a palette fed by assets/kaomoji.txt (category header
+* lines starting with "#", one kaomoji per line). Category chips
+* switch the grid; tapping a kaomoji commits it as-is.
+*
+* Digits, symbols and kaomoji are literal inserts, not readings: if a
+* composition is in progress, it is first finalised the POBox way
+* (top candidate), then the literal text is inserted.
+*
+* A Japanese 10-key flick keyboard (a-ka-sa-ta-na...) is deliberately
+* NOT provided - out of scope by product decision. Flick input exists
+* only as the QWERTY top-row digit flick above.
+*/
+class PoBoxImeService: InputMethodService() {
 
-    private val composing = StringBuilder()
-    private var candidates: List<String> = emptyList()
+private enum class Surface { LETTERS, NUMPAD, SYMBOLS, KAOMOJI}
 
-    private lateinit var candidateBar: LinearLayout
-    private lateinit var candidateScroll: HorizontalScrollView
-    private lateinit var readingLabel: TextView
+private val composing = StringBuilder()
+private var candidates: List<String> = emptyList()
+private var currentSurface = Surface.LETTERS
 
-    private var flickPreview: PopupWindow? = null
-    private var flickPreviewText: TextView? = null
+private lateinit var candidateBar: LinearLayout
+private lateinit var candidateScroll: HorizontalScrollView
+private lateinit var readingLabel: TextView
+private lateinit var keyboardContainer: LinearLayout
+private lateinit var kaomojiContainer: LinearLayout
+private lateinit var kaomojiChipsRow: LinearLayout
+private lateinit var kaomojiGrid: LinearLayout
 
-    private fun dp(value: Int): Int =
-        (value * resources.displayMetrics.density).toInt()
+private var lettersView: View? = null
+private var numpadView: View? = null
+private var symbolsView: View? = null
+private var symbolGrid: LinearLayout? = null
+private var symbolFilter: String = SYMBOL_FILTER_ALL
 
-    override fun onCreate() {
-        super.onCreate()
-        // The learning dictionary must live in writable app-private storage.
-        // First run: seed it from assets (assets/learndic, UTF-8 conversion
-        // is NOT applied yet - see README "Remaining issues"; the seed is
-        // expected in the engine's native SJIS text-dict format).
-        val learnDict = File(filesDir, "learndic")
-        if (!learnDict.exists()) {
-            runCatching {
-                assets.open("learndic").use { input ->
-                    learnDict.outputStream().use { input.copyTo(it) }
-                }
-            }
-        }
-        if (learnDict.exists()) {
-            PoBoxEngine.init(learnDict)
-        }
-    }
+private var kaomojiData: List<Pair<String, List<String>>> = emptyList()
+private var kaomojiLoaded = false
+private var kaomojiCategory: String = ""
 
-    override fun onDestroy() {
-        hideFlickPreview()
-        PoBoxEngine.close()
-        super.onDestroy()
-    }
+private var flickPreview: PopupWindow? = null
+private var flickPreviewText: TextView? = null
 
-    override fun onCreateInputView(): View {
-        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+private fun dp(value: Int): Int =
+(value * resources.displayMetrics.density).toInt()
 
-        // ---- Candidate strip (always visible, fixed height) ----
-        // Left: the current reading (romaji pattern). Right: the
-        // horizontally scrolling candidate chips.
-        val strip = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, dp(CANDIDATE_BAR_HEIGHT_DP)
-            )
-        }
-        readingLabel = TextView(this).apply {
-            textSize = 15f
-            setPadding(dp(10), 0, dp(6), 0)
-            setTextColor(Color.DKGRAY)
-        }
-        strip.addView(readingLabel)
+override fun onCreate() {
+super.onCreate()
+// The learning dictionary must live in writable app-private storage.
+// First run: seed it from assets (assets/learndic, UTF-8 conversion
+// is NOT applied yet - see README "Remaining issues"; the seed is
+// expected in the engine's native SJIS text-dict format).
+val learnDict = File(filesDir, "learndic")
+if (!learnDict.exists()) {
+runCatching {
+assets.open("learndic").use { input ->
+learnDict.outputStream().use { input.copyTo(it)}
+}
+}
+}
+if (learnDict.exists()) {
+PoBoxEngine.init(learnDict)
+}
+}
 
-        candidateBar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.MATCH_PARENT
-            )
-        }
-        candidateScroll = HorizontalScrollView(this).apply {
-            isHorizontalScrollBarEnabled = false
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f)
-            addView(candidateBar)
-        }
-        strip.addView(candidateScroll)
-        root.addView(strip)
+override fun onDestroy() {
+hideFlickPreview()
+PoBoxEngine.close()
+super.onDestroy()
+}
 
-        // ---- Keyboard (minimal; the strip above is the main UI) ----
-        // Top row carries digits on flick-up: q->1, w->2, ..., p->0.
-        val topRow = "qwertyuiop"
-        val topDigits = "1234567890"
-        root.addView(keyRow { i ->
-            val ch = topRow[i]
-            flickKey(
-                label = keyLabelWithHint(ch.toString(), topDigits[i].toString()),
-                flickLabel = topDigits[i].toString(),
-                onTap = { onLetter(ch) },
-                onFlick = { onDigit(topDigits[i]) }
-            )
-        })
-        val midRow = "asdfghjkl"
-        root.addView(keyRow(rowSize = midRow.length) { i ->
-            val ch = midRow[i]
-            flickKey(label = ch.toString(), flickLabel = null, onTap = { onLetter(ch) })
-        })
-        val bottomRow = "zxcvbnm"
-        root.addView(keyRow(rowSize = bottomRow.length + 1) { i ->
-            if (i < bottomRow.length) {
-                val ch = bottomRow[i]
-                flickKey(label = ch.toString(), flickLabel = null, onTap = { onLetter(ch) })
-            } else {
-                flickKey(label = "⌫", flickLabel = null, onTap = { onDelete() })
-            }
-        })
+override fun onCreateInputView(): View {
+val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL}
 
-        val bottom = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-        }
-        bottom.addView(
-            flickKey(label = "空白/確定", flickLabel = null, onTap = { onSpaceOrCommit() })
-                .apply {
-                    layoutParams = LinearLayout.LayoutParams(0, dp(KEY_HEIGHT_DP), 3f)
-                        .apply { setMargins(dp(2), dp(2), dp(2), dp(2)) }
-                }
-        )
-        bottom.addView(
-            flickKey(label = "改行", flickLabel = null, onTap = {
-                currentInputConnection?.commitText("\n", 1)
-                clearComposing()
-            }).apply {
-                layoutParams = LinearLayout.LayoutParams(0, dp(KEY_HEIGHT_DP), 1f)
-                    .apply { setMargins(dp(2), dp(2), dp(2), dp(2)) }
-            }
-        )
-        root.addView(bottom)
-        return root
-    }
+// ---- Candidate strip (always visible, fixed height) ----
+// Left: the current reading (romaji pattern). Right: the
+// horizontally scrolling candidate chips.
+val strip = LinearLayout(this).apply {
+orientation = LinearLayout.HORIZONTAL
+gravity = Gravity.CENTER_VERTICAL
+layoutParams = LinearLayout.LayoutParams(
+LinearLayout.LayoutParams.MATCH_PARENT, dp(CANDIDATE_BAR_HEIGHT_DP)
+)
+}
+readingLabel = TextView(this).apply {
+textSize = 15f
+setPadding(dp(10), 0, dp(6), 0)
+setTextColor(Color.DKGRAY)
+}
+strip.addView(readingLabel)
 
-    override fun onStartInput(attribute: EditorInfo?, restarting: Boolean) {
-        super.onStartInput(attribute, restarting)
-        clearComposing()
-    }
+candidateBar = LinearLayout(this).apply {
+orientation = LinearLayout.HORIZONTAL
+gravity = Gravity.CENTER_VERTICAL
+layoutParams = LinearLayout.LayoutParams(
+LinearLayout.LayoutParams.WRAP_CONTENT,
+LinearLayout.LayoutParams.MATCH_PARENT
+)
+}
+candidateScroll = HorizontalScrollView(this).apply {
+isHorizontalScrollBarEnabled = false
+layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f)
+addView(candidateBar)
+}
+strip.addView(candidateScroll)
+root.addView(strip)
 
-    override fun onFinishInputView(finishingInput: Boolean) {
-        hideFlickPreview()
-        super.onFinishInputView(finishingInput)
-    }
+// ---- Switchable surfaces below the strip ----
+keyboardContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL}
+root.addView(keyboardContainer)
 
-    // ---- input handling -------------------------------------------------
+kaomojiContainer = buildKaomojiContainer()
+kaomojiContainer.visibility = View.GONE
+root.addView(kaomojiContainer)
 
-    private fun onLetter(ch: Char) {
-        composing.append(ch)
-        refreshCandidates()
-    }
+showSurface(Surface.LETTERS)
+return root
+}
 
-    private fun onDigit(digit: Char) {
-        // A digit is a literal character, not part of a reading. If a
-        // composition is in progress, finalise it the POBox way (top
-        // candidate) before inserting the digit.
-        if (composing.isNotEmpty()) {
-            if (candidates.isNotEmpty()) {
-                commitCandidate(0)
-            } else {
-                currentInputConnection?.commitText(composing.toString(), 1)
-                clearComposing()
-            }
-        }
-        currentInputConnection?.commitText(digit.toString(), 1)
-    }
+override fun onStartInput(attribute: EditorInfo?, restarting: Boolean) {
+super.onStartInput(attribute, restarting)
+clearComposing()
+if (::keyboardContainer.isInitialized) showSurface(Surface.LETTERS)
+}
 
-    private fun onDelete() {
-        if (composing.isNotEmpty()) {
-            composing.deleteCharAt(composing.length - 1)
-            refreshCandidates()
-        } else {
-            currentInputConnection?.deleteSurroundingText(1, 0)
-        }
-    }
+override fun onFinishInputView(finishingInput: Boolean) {
+hideFlickPreview()
+super.onFinishInputView(finishingInput)
+}
 
-    private fun onSpaceOrCommit() {
-        if (candidates.isNotEmpty()) {
-            commitCandidate(0)
-        } else if (composing.isNotEmpty()) {
-            currentInputConnection?.commitText(composing.toString(), 1)
-            clearComposing()
-        } else {
-            currentInputConnection?.commitText(" ", 1)
-        }
-    }
+// ---- surface switching ----------------------------------------------
 
-    private fun commitCandidate(index: Int) {
-        val word = candidates.getOrNull(index) ?: return
-        currentInputConnection?.commitText(word, 1)
-        // Learning: select() registers the word in the learning
-        // dictionary (front of the dictionary -> front of the
-        // candidates next time). It must be called while the engine's
-        // current candidate list is still the one on display, i.e.
-        // before the next search - which only happens on the next
-        // keystroke, so calling it here is safe.
-        PoBoxEngine.select(index)
-        clearComposing()
-    }
+private fun showSurface(surface: Surface) {
+currentSurface = surface
+hideFlickPreview()
+if (surface == Surface.KAOMOJI) {
+ensureKaomojiLoaded()
+keyboardContainer.visibility = View.GONE
+kaomojiContainer.visibility = View.VISIBLE
+return
+}
+kaomojiContainer.visibility = View.GONE
+keyboardContainer.visibility = View.VISIBLE
+val view = when (surface) {
+Surface.LETTERS -> lettersView?: buildLettersKeyboard().also { lettersView = it}
+Surface.NUMPAD -> numpadView?: buildNumpadKeyboard().also { numpadView = it}
+Surface.SYMBOLS -> symbolsView?: buildSymbolsKeyboard().also { symbolsView = it}
+Surface.KAOMOJI -> error("unreachable: handled above")
+}
+keyboardContainer.removeAllViews()
+keyboardContainer.addView(view)
+}
 
-    // ---- candidate / composing state ------------------------------------
+/** A plain (non-flick) key with the standard key styling. */
+private fun plainKey(label: CharSequence, action: () -> Unit): View =
+flickKey(label = label, flickLabel = null, onTap = action)
 
-    private fun refreshCandidates() {
-        // Prefix/fuzzy search on every keystroke: the strip updates
-        // incrementally and candidates exist before the reading is
-        // complete (partial readings, consonant-only input included).
-        candidates = if (composing.isEmpty()) {
-            emptyList()
-        } else {
-            PoBoxEngine.search(composing.toString(), prefixMode = true)
-        }
-        renderCandidates()
-        readingLabel.text = composing.toString()
-        currentInputConnection?.setComposingText(composing.toString(), 1)
-    }
+/**
+* Navigation row shared by all surfaces: a button for every other
+* surface plus delete. The current surface's own button is omitted.
+*/
+private fun navRow(current: Surface): LinearLayout {
+val row = LinearLayout(this).apply {
+orientation = LinearLayout.HORIZONTAL
+gravity = Gravity.CENTER
+}
+if (current!= Surface.LETTERS) row.addView(plainKey("ABC") { showSurface(Surface.LETTERS)})
+if (current!= Surface.NUMPAD) row.addView(plainKey("123") { showSurface(Surface.NUMPAD)})
+if (current!= Surface.SYMBOLS) row.addView(plainKey("記号") { showSurface(Surface.SYMBOLS)})
+if (current!= Surface.KAOMOJI) row.addView(plainKey("顔") { showSurface(Surface.KAOMOJI)})
+row.addView(plainKey("⌫") { onDelete()})
+return row
+}
 
-    private fun renderCandidates() {
-        candidateBar.removeAllViews()
-        candidates.forEachIndexed { index, cand ->
-            candidateBar.addView(candidateChip(index, cand))
-        }
-        // A new search restarts the strip from the left, POBox-style.
-        candidateScroll.post { candidateScroll.scrollTo(0, 0) }
-    }
+private fun categoryLabel(name: String): TextView {
+return TextView(this).apply {
+text = name
+textSize = 13f
+setTextColor(Color.GRAY)
+setPadding(dp(8), dp(6), 0, dp(2))
+}
+}
 
-    private fun candidateChip(index: Int, word: String): TextView {
-        val first = index == 0
-        return TextView(this).apply {
-            text = word
-            textSize = 16f
-            gravity = Gravity.CENTER
-            setPadding(dp(14), 0, dp(14), 0)
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.MATCH_PARENT
-            ).apply { setMargins(dp(3), dp(6), dp(3), dp(6)) }
-            background = GradientDrawable().apply {
-                cornerRadius = dp(8).toFloat()
-                setColor(if (first) Color.rgb(0xC5, 0xE1, 0xF5) else Color.rgb(0xEE, 0xEE, 0xEE))
-            }
-            setTextColor(Color.BLACK)
-            // The first candidate is the space/commit target: emphasise it.
-            if (first) typeface = Typeface.DEFAULT_BOLD
-            setOnClickListener { commitCandidate(index) }
-        }
-    }
+// ---- LETTERS surface --------------------------------------------------
 
-    private fun clearComposing() {
-        composing.setLength(0)
-        candidates = emptyList()
-        if (::candidateBar.isInitialized) candidateBar.removeAllViews()
-        if (::readingLabel.isInitialized) readingLabel.text = ""
-        currentInputConnection?.finishComposingText()
-    }
+private fun buildLettersKeyboard(): View {
+val layout = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL}
 
-    // ---- flick keys ------------------------------------------------------
+// Top row carries digits on flick-up: q->1, w->2,..., p->0.
+val topRow = "qwertyuiop"
+val topDigits = "1234567890"
+layout.addView(keyRow { i ->
+val ch = topRow[i]
+flickKey(
+label = keyLabelWithHint(ch.toString(), topDigits[i].toString()),
+flickLabel = topDigits[i].toString(),
+onTap = { onLetter(ch)},
+onFlick = { onDigit(topDigits[i])}
+)
+})
+val midRow = "asdfghjkl"
+layout.addView(keyRow(rowSize = midRow.length) { i ->
+val ch = midRow[i]
+flickKey(label = ch.toString(), flickLabel = null, onTap = { onLetter(ch)})
+})
+val bottomRow = "zxcvbnm"
+layout.addView(keyRow(rowSize = bottomRow.length + 1) { i ->
+if (i < bottomRow.length) {
+val ch = bottomRow[i]
+flickKey(label = ch.toString(), flickLabel = null, onTap = { onLetter(ch)})
+} else {
+flickKey(label = "⌫", flickLabel = null, onTap = { onDelete()})
+}
+})
 
-    private fun keyRow(rowSize: Int = 10, makeKey: (Int) -> View): LinearLayout {
-        val rowLayout = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-        }
-        for (i in 0 until rowSize) rowLayout.addView(makeKey(i))
-        return rowLayout
-    }
+// Bottom row: surface switches + wide space/commit + enter.
+val bottom = LinearLayout(this).apply {
+orientation = LinearLayout.HORIZONTAL
+gravity = Gravity.CENTER
+}
+bottom.addView(plainKey("123") { showSurface(Surface.NUMPAD)})
+bottom.addView(plainKey("記号") { showSurface(Surface.SYMBOLS)})
+bottom.addView(plainKey("顔") { showSurface(Surface.KAOMOJI)})
+bottom.addView(
+flickKey(label = "空白/確定", flickLabel = null, onTap = { onSpaceOrCommit()})
+.apply {
+layoutParams = LinearLayout.LayoutParams(0, dp(KEY_HEIGHT_DP), 3f)
+.apply { setMargins(dp(2), dp(2), dp(2), dp(2))}
+}
+)
+bottom.addView(
+flickKey(label = "改行", flickLabel = null, onTap = {
+currentInputConnection?.commitText("\n", 1)
+clearComposing()
+}).apply {
+layoutParams = LinearLayout.LayoutParams(0, dp(KEY_HEIGHT_DP), 1f)
+.apply { setMargins(dp(2), dp(2), dp(2), dp(2))}
+}
+)
+layout.addView(bottom)
+return layout
+}
 
-    /** Key label with a small flick-target hint, e.g. "q" + small "1". */
-    private fun keyLabelWithHint(main: String, hint: String): CharSequence {
-        val span = SpannableString(main + hint)
-        span.setSpan(RelativeSizeSpan(0.6f), main.length, span.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-        span.setSpan(
-            ForegroundColorSpan(Color.GRAY),
-            main.length, span.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
-        )
-        return span
-    }
+// ---- NUMPAD surface ---------------------------------------------------
 
-    private fun flickKey(
-        label: CharSequence,
-        flickLabel: String?,
-        onTap: () -> Unit,
-        onFlick: (() -> Unit)? = null
-    ): FlickKeyButton {
-        return FlickKeyButton(flickLabel, onTap, onFlick).apply {
-            text = label
-            setAllCaps(false)
-            transformationMethod = null
-            layoutParams = LinearLayout.LayoutParams(0, dp(KEY_HEIGHT_DP), 1f)
-                .apply { setMargins(dp(2), dp(2), dp(2), dp(2)) }
-        }
-    }
+private fun buildNumpadKeyboard(): View {
+val layout = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL}
 
-    /**
-     * A key that distinguishes a tap from an upward flick by tracking
-     * the touch: crossing [FLICK_THRESHOLD_DP] upward arms the flick
-     * (and shows the flick preview above the key); releasing while
-     * armed fires the flick action instead of the tap action.
-     */
-    private inner class FlickKeyButton(
-        private val flickLabel: String?,
-        private val tapAction: () -> Unit,
-        private val flickAction: (() -> Unit)?
-    ) : Button(this@PoBoxImeService) {
+fun digitRow(keys: List<String>) {
+val row = LinearLayout(this).apply {
+orientation = LinearLayout.HORIZONTAL
+gravity = Gravity.CENTER
+}
+keys.forEach { key ->
+if (key == "⌫") {
+row.addView(plainKey(key) { onDelete()})
+} else {
+row.addView(plainKey(key) { insertLiteral(key)})
+}
+}
+layout.addView(row)
+}
+// Telephone layout: 1-9 in three rows, then 0 flanked by the
+// surface switches; "." and "," ride along for amounts/versions.
+digitRow(listOf("1", "2", "3", "⌫"))
+digitRow(listOf("4", "5", "6", ","))
+digitRow(listOf("7", "8", "9", "."))
+val last = LinearLayout(this).apply {
+orientation = LinearLayout.HORIZONTAL
+gravity = Gravity.CENTER
+}
+last.addView(plainKey("記号") { showSurface(Surface.SYMBOLS)})
+last.addView(plainKey("0") { insertLiteral("0")})
+last.addView(plainKey("顔") { showSurface(Surface.KAOMOJI)})
+last.addView(plainKey("ABC") { showSurface(Surface.LETTERS)})
+layout.addView(last)
+return layout
+}
 
-        private var downY = 0f
-        private var flickArmed = false
+// ---- SYMBOLS surface ----------------------------------------------------
 
-        override fun onTouchEvent(event: MotionEvent): Boolean {
-            when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
-                    downY = event.y
-                    flickArmed = false
-                    isPressed = true
-                    return true
-                }
-                MotionEvent.ACTION_MOVE -> {
-                    if (flickLabel != null && !flickArmed &&
-                        downY - event.y >= dp(FLICK_THRESHOLD_DP)
-                    ) {
-                        flickArmed = true
-                        showFlickPreview(this, flickLabel)
-                    }
-                    return true
-                }
-                MotionEvent.ACTION_UP -> {
-                    isPressed = false
-                    hideFlickPreview()
-                    if (flickArmed && flickAction != null) {
-                        flickAction.invoke()
-                    } else {
-                        performClick()
-                        tapAction()
-                    }
-                    return true
-                }
-                MotionEvent.ACTION_CANCEL -> {
-                    isPressed = false
-                    hideFlickPreview()
-                    return true
-                }
-            }
-            return super.onTouchEvent(event)
-        }
+private fun buildSymbolsKeyboard(): View {
+val layout = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL}
 
-        override fun performClick(): Boolean {
-            super.performClick()
-            return true
-        }
-    }
+// Category filter chips: すべて + each category name.
+val chipsRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL}
+val chipNames = listOf(SYMBOL_FILTER_ALL) + SYMBOL_CATEGORIES.map { it.first}
+chipNames.forEach { name ->
+chipsRow.addView(filterChip(name, symbolFilter == name) {
+symbolFilter = name
+refreshSymbolChips(chipsRow)
+renderSymbols()
+})
+}
+val chipsScroll = HorizontalScrollView(this).apply {
+isHorizontalScrollBarEnabled = false
+layoutParams = LinearLayout.LayoutParams(
+LinearLayout.LayoutParams.MATCH_PARENT, dp(CHIP_ROW_HEIGHT_DP)
+)
+addView(chipsRow)
+}
+layout.addView(chipsScroll)
 
-    // ---- flick preview popup ----------------------------------------------
+val grid = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL}
+symbolGrid = grid
+val scroll = ScrollView(this).apply {
+layoutParams = LinearLayout.LayoutParams(
+LinearLayout.LayoutParams.MATCH_PARENT, dp(PALETTE_HEIGHT_DP)
+)
+addView(grid)
+}
+layout.addView(scroll)
+layout.addView(navRow(Surface.SYMBOLS))
+renderSymbols()
+return layout
+}
 
-    private fun showFlickPreview(anchor: View, label: String) {
-        hideFlickPreview()
-        val size = dp(FLICK_PREVIEW_DP)
-        val text = TextView(this).apply {
-            text = label
-            textSize = 26f
-            gravity = Gravity.CENTER
-            setTextColor(Color.BLACK)
-            background = GradientDrawable().apply {
-                cornerRadius = dp(10).toFloat()
-                setColor(Color.rgb(0xFF, 0xF2, 0xCC))
-                setStroke(dp(1), Color.GRAY)
-            }
-        }
-        flickPreviewText = text
-        flickPreview = PopupWindow(text, size, size, false).apply {
-            isTouchable = false
-            showAsDropDown(anchor, (anchor.width - size) / 2, -anchor.height - size)
-        }
-    }
+private fun refreshSymbolChips(chipsRow: LinearLayout) {
+// Rebuild the chip row so the selected filter is highlighted.
+val parent = chipsRow.parent as? HorizontalScrollView?: return
+val newRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL}
+val chipNames = listOf(SYMBOL_FILTER_ALL) + SYMBOL_CATEGORIES.map { it.first}
+chipNames.forEach { name ->
+newRow.addView(filterChip(name, symbolFilter == name) {
+symbolFilter = name
+refreshSymbolChips(newRow)
+renderSymbols()
+})
+}
+parent.removeAllViews()
+parent.addView(newRow)
+}
 
-    private fun hideFlickPreview() {
-        flickPreview?.dismiss()
-        flickPreview = null
-        flickPreviewText = null
-    }
+private fun renderSymbols() {
+val grid = symbolGrid?: return
+grid.removeAllViews()
+for ((name, symbols) in SYMBOL_CATEGORIES) {
+if (symbolFilter!= SYMBOL_FILTER_ALL && symbolFilter!= name) continue
+grid.addView(categoryLabel(name))
+symbols.chunked(SYMBOL_COLUMNS).forEach { chunk ->
+val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL}
+chunk.forEach { sym ->
+row.addView(plainKey(sym) { insertLiteral(sym)})
+}
+repeat(SYMBOL_COLUMNS - chunk.size) {
+row.addView(View(this).apply {
+layoutParams = LinearLayout.LayoutParams(0, dp(KEY_HEIGHT_DP), 1f)
+.apply { setMargins(dp(2), dp(2), dp(2), dp(2))}
+})
+}
+grid.addView(row)
+}
+}
+}
 
-    private companion object {
-        const val CANDIDATE_BAR_HEIGHT_DP = 56
-        const val KEY_HEIGHT_DP = 52
-        const val FLICK_THRESHOLD_DP = 24
-        const val FLICK_PREVIEW_DP = 56
-    }
+/** A toggle-style chip used for palette category filters. */
+private fun filterChip(label: String, selected: Boolean, onClick: () -> Unit): TextView {
+return TextView(this).apply {
+text = label
+textSize = 14f
+gravity = Gravity.CENTER
+setPadding(dp(12), 0, dp(12), 0)
+layoutParams = LinearLayout.LayoutParams(
+LinearLayout.LayoutParams.WRAP_CONTENT,
+LinearLayout.LayoutParams.MATCH_PARENT
+).apply { setMargins(dp(3), dp(6), dp(3), dp(6))}
+background = GradientDrawable().apply {
+cornerRadius = dp(16).toFloat()
+setColor(
+if (selected) Color.rgb(0xC5, 0xE1, 0xF5)
+else Color.rgb(0xEE, 0xEE, 0xEE)
+)
+}
+setTextColor(Color.BLACK)
+if (selected) typeface = Typeface.DEFAULT_BOLD
+setOnClickListener { onClick()}
+}
+}
+
+// ---- KAOMOJI surface ----------------------------------------------------
+
+private fun buildKaomojiContainer(): LinearLayout {
+val container = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL}
+
+kaomojiChipsRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL}
+val chipsScroll = HorizontalScrollView(this).apply {
+isHorizontalScrollBarEnabled = false
+layoutParams = LinearLayout.LayoutParams(
+LinearLayout.LayoutParams.MATCH_PARENT, dp(CHIP_ROW_HEIGHT_DP)
+)
+addView(kaomojiChipsRow)
+}
+container.addView(chipsScroll)
+
+kaomojiGrid = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL}
+val scroll = ScrollView(this).apply {
+layoutParams = LinearLayout.LayoutParams(
+LinearLayout.LayoutParams.MATCH_PARENT, dp(PALETTE_HEIGHT_DP)
+)
+addView(kaomojiGrid)
+}
+container.addView(scroll)
+container.addView(navRow(Surface.KAOMOJI))
+return container
+}
+
+private fun ensureKaomojiLoaded() {
+if (kaomojiLoaded) return
+kaomojiLoaded = true
+kaomojiData = loadKaomoji()
+if (kaomojiData.isNotEmpty() && kaomojiCategory.isEmpty()) {
+kaomojiCategory = kaomojiData.first().first
+}
+renderKaomojiChips()
+renderKaomojiGrid()
+}
+
+/**
+* Parses assets/kaomoji.txt: lines starting with "##" are comments,
+* "# <name>" starts a category, any other non-blank line is one
+* kaomoji entry in the current category.
+*/
+private fun loadKaomoji(): List<Pair<String, List<String>>> {
+val parsed = mutableListOf<Pair<String, MutableList<String>>>()
+runCatching {
+assets.open(KAOMOJI_ASSET).bufferedReader(Charsets.UTF_8).useLines { lines ->
+for (raw in lines) {
+val line = raw.trim()
+when {
+line.startsWith("##") -> Unit
+line.startsWith("#") ->
+parsed.add(line.removePrefix("#").trim() to mutableListOf())
+line.isNotEmpty() -> parsed.lastOrNull()?.second?.add(line)
+}
+}
+}
+}
+return parsed
+.map { (name, items) -> name to items.toList()}
+.filter { it.second.isNotEmpty()}
+}
+
+private fun renderKaomojiChips() {
+kaomojiChipsRow.removeAllViews()
+kaomojiData.forEach { (name, _) ->
+kaomojiChipsRow.addView(filterChip(name, kaomojiCategory == name) {
+kaomojiCategory = name
+renderKaomojiChips()
+renderKaomojiGrid()
+})
+}
+}
+
+private fun renderKaomojiGrid() {
+kaomojiGrid.removeAllViews()
+val entries = kaomojiData.firstOrNull { it.first == kaomojiCategory}?.second
+?: return
+entries.chunked(KAOMOJI_COLUMNS).forEach { chunk ->
+val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL}
+chunk.forEach { entry ->
+row.addView(kaomojiChip(entry))
+}
+repeat(KAOMOJI_COLUMNS - chunk.size) {
+row.addView(View(this).apply {
+layoutParams = LinearLayout.LayoutParams(0, dp(KAOMOJI_CHIP_HEIGHT_DP), 1f)
+.apply { setMargins(dp(3), dp(3), dp(3), dp(3))}
+})
+}
+kaomojiGrid.addView(row)
+}
+}
+
+private fun kaomojiChip(entry: String): TextView {
+return TextView(this).apply {
+text = entry
+textSize = 15f
+gravity = Gravity.CENTER
+setPadding(dp(6), 0, dp(6), 0)
+layoutParams = LinearLayout.LayoutParams(0, dp(KAOMOJI_CHIP_HEIGHT_DP), 1f)
+.apply { setMargins(dp(3), dp(3), dp(3), dp(3))}
+background = GradientDrawable().apply {
+cornerRadius = dp(8).toFloat()
+setColor(Color.rgb(0xEE, 0xEE, 0xEE))
+}
+setTextColor(Color.BLACK)
+// Kaomoji commit literally, exactly as registered.
+setOnClickListener { insertLiteral(entry)}
+}
+}
+
+// ---- input handling -------------------------------------------------
+
+private fun onLetter(ch: Char) {
+composing.append(ch)
+refreshCandidates()
+}
+
+private fun onDigit(digit: Char) {
+insertLiteral(digit.toString())
+}
+
+/**
+* Inserts literal text (digit, symbol, kaomoji). If a composition
+* is in progress it is finalised first - the POBox way: the top
+* candidate wins; with no candidates the raw reading is committed.
+*/
+private fun insertLiteral(text: String) {
+if (composing.isNotEmpty()) {
+if (candidates.isNotEmpty()) {
+commitCandidate(0)
+} else {
+currentInputConnection?.commitText(composing.toString(), 1)
+clearComposing()
+}
+}
+currentInputConnection?.commitText(text, 1)
+}
+
+private fun onDelete() {
+if (composing.isNotEmpty()) {
+composing.deleteCharAt(composing.length - 1)
+refreshCandidates()
+} else {
+currentInputConnection?.deleteSurroundingText(1, 0)
+}
+}
+
+private fun onSpaceOrCommit() {
+if (candidates.isNotEmpty()) {
+commitCandidate(0)
+} else if (composing.isNotEmpty()) {
+currentInputConnection?.commitText(composing.toString(), 1)
+clearComposing()
+} else {
+currentInputConnection?.commitText(" ", 1)
+}
+}
+
+private fun commitCandidate(index: Int) {
+val word = candidates.getOrNull(index)?: return
+currentInputConnection?.commitText(word, 1)
+// Learning: select() registers the word in the learning
+// dictionary (front of the dictionary -> front of the
+// candidates next time). It must be called while the engine's
+// current candidate list is still the one on display, i.e.
+// before the next search - which only happens on the next
+// keystroke, so calling it here is safe.
+PoBoxEngine.select(index)
+clearComposing()
+}
+
+// ---- candidate / composing state ------------------------------------
+
+private fun refreshCandidates() {
+// Prefix/fuzzy search on every keystroke: the strip updates
+// incrementally and candidates exist before the reading is
+// complete (partial readings, consonant-only input included).
+candidates = if (composing.isEmpty()) {
+emptyList()
+} else {
+PoBoxEngine.search(composing.toString(), prefixMode = true)
+}
+renderCandidates()
+readingLabel.text = composing.toString()
+currentInputConnection?.setComposingText(composing.toString(), 1)
+}
+
+private fun renderCandidates() {
+candidateBar.removeAllViews()
+candidates.forEachIndexed { index, cand ->
+candidateBar.addView(candidateChip(index, cand))
+}
+// A new search restarts the strip from the left, POBox-style.
+candidateScroll.post { candidateScroll.scrollTo(0, 0)}
+}
+
+private fun candidateChip(index: Int, word: String): TextView {
+val first = index == 0
+return TextView(this).apply {
+text = word
+textSize = 16f
+gravity = Gravity.CENTER
+setPadding(dp(14), 0, dp(14), 0)
+layoutParams = LinearLayout.LayoutParams(
+LinearLayout.LayoutParams.WRAP_CONTENT,
+LinearLayout.LayoutParams.MATCH_PARENT
+).apply { setMargins(dp(3), dp(6), dp(3), dp(6))}
+background = GradientDrawable().apply {
+cornerRadius = dp(8).toFloat()
+setColor(if (first) Color.rgb(0xC5, 0xE1, 0xF5) else Color.rgb(0xEE, 0xEE, 0xEE))
+}
+setTextColor(Color.BLACK)
+// The first candidate is the space/commit target: emphasise it.
+if (first) typeface = Typeface.DEFAULT_BOLD
+setOnClickListener { commitCandidate(index)}
+}
+}
+
+private fun clearComposing() {
+composing.setLength(0)
+candidates = emptyList()
+if (::candidateBar.isInitialized) candidateBar.removeAllViews()
+if (::readingLabel.isInitialized) readingLabel.text = ""
+currentInputConnection?.finishComposingText()
+}
+
+// ---- flick keys ------------------------------------------------------
+
+private fun keyRow(rowSize: Int = 10, makeKey: (Int) -> View): LinearLayout {
+val rowLayout = LinearLayout(this).apply {
+orientation = LinearLayout.HORIZONTAL
+gravity = Gravity.CENTER
+}
+for (i in 0 until rowSize) rowLayout.addView(makeKey(i))
+return rowLayout
+}
+
+/** Key label with a small flick-target hint, e.g. "q" + small "1". */
+private fun keyLabelWithHint(main: String, hint: String): CharSequence {
+val span = SpannableString(main + hint)
+span.setSpan(RelativeSizeSpan(0.6f), main.length, span.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+span.setSpan(
+ForegroundColorSpan(Color.GRAY),
+main.length, span.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+)
+return span
+}
+
+private fun flickKey(
+label: CharSequence,
+flickLabel: String?,
+onTap: () -> Unit,
+onFlick: (() -> Unit)? = null
+): FlickKeyButton {
+return FlickKeyButton(flickLabel, onTap, onFlick).apply {
+text = label
+setAllCaps(false)
+transformationMethod = null
+layoutParams = LinearLayout.LayoutParams(0, dp(KEY_HEIGHT_DP), 1f)
+.apply { setMargins(dp(2), dp(2), dp(2), dp(2))}
+}
+}
+
+/**
+* A key that distinguishes a tap from an upward flick by tracking
+* the touch: crossing [FLICK_THRESHOLD_DP] upward arms the flick
+* (and shows the flick preview above the key); releasing while
+* armed fires the flick action instead of the tap action.
+*/
+private inner class FlickKeyButton(
+private val flickLabel: String?,
+private val tapAction: () -> Unit,
+private val flickAction: (() -> Unit)?
+): Button(this@PoBoxImeService) {
+
+private var downY = 0f
+private var flickArmed = false
+
+override fun onTouchEvent(event: MotionEvent): Boolean {
+when (event.actionMasked) {
+MotionEvent.ACTION_DOWN -> {
+downY = event.y
+flickArmed = false
+isPressed = true
+return true
+}
+MotionEvent.ACTION_MOVE -> {
+if (flickLabel!= null &&!flickArmed &&
+downY - event.y >= dp(FLICK_THRESHOLD_DP)
+) {
+flickArmed = true
+showFlickPreview(this, flickLabel)
+}
+return true
+}
+MotionEvent.ACTION_UP -> {
+isPressed = false
+hideFlickPreview()
+if (flickArmed && flickAction!= null) {
+flickAction.invoke()
+} else {
+performClick()
+tapAction()
+}
+return true
+}
+MotionEvent.ACTION_CANCEL -> {
+isPressed = false
+hideFlickPreview()
+return true
+}
+}
+return super.onTouchEvent(event)
+}
+
+override fun performClick(): Boolean {
+super.performClick()
+return true
+}
+}
+
+// ---- flick preview popup ----------------------------------------------
+
+private fun showFlickPreview(anchor: View, label: String) {
+hideFlickPreview()
+val size = dp(FLICK_PREVIEW_DP)
+val text = TextView(this).apply {
+text = label
+textSize = 26f
+gravity = Gravity.CENTER
+setTextColor(Color.BLACK)
+background = GradientDrawable().apply {
+cornerRadius = dp(10).toFloat()
+setColor(Color.rgb(0xFF, 0xF2, 0xCC))
+setStroke(dp(1), Color.GRAY)
+}
+}
+flickPreviewText = text
+flickPreview = PopupWindow(text, size, size, false).apply {
+isTouchable = false
+showAsDropDown(anchor, (anchor.width - size) / 2, -anchor.height - size)
+}
+}
+
+private fun hideFlickPreview() {
+flickPreview?.dismiss()
+flickPreview = null
+flickPreviewText = null
+}
+
+private companion object {
+const val CANDIDATE_BAR_HEIGHT_DP = 56
+const val KEY_HEIGHT_DP = 52
+const val FLICK_THRESHOLD_DP = 24
+const val FLICK_PREVIEW_DP = 56
+const val CHIP_ROW_HEIGHT_DP = 44
+const val PALETTE_HEIGHT_DP = 208
+const val KAOMOJI_CHIP_HEIGHT_DP = 48
+const val SYMBOL_COLUMNS = 6
+const val KAOMOJI_COLUMNS = 2
+const val KAOMOJI_ASSET = "kaomoji.txt"
+const val SYMBOL_FILTER_ALL = "すべて"
+
+/**
+* Symbol palette data, grouped for the filter chips. Full-width
+* forms are the default for Japanese typography; a small set of
+* half-width ASCII operators is included in 演算・単位 for
+* technical input.
+*/
+val SYMBOL_CATEGORIES: List<Pair<String, List<String>>> = listOf(
+"約物" to listOf(
+"、", "。", "・", "：", "；", "？", "！", "゛", "゜", "´", "｀", "¨",
+"＾", "￣", "＿", "ヽ", "ヾ", "ゝ", "ゞ", "〃", "仝", "々", "〆", "〇",
+"ー", "―", "‐", "／", "＼", "～", "∥", "…", "‥", "（", "）", "【", "】",
+"｛", "｝", "「", "」", "『", "』", "〈", "〉", "《", "》", "“", "”", "‘", "’",
+"［", "］", "＜", "＞", "｜"
+),
+"演算・単位" to listOf(
+"＋", "－", "±", "×", "÷", "＝", "≠", "≦", "≧", "∞", "∴", "∵",
+"°", "′", "″", "℃", "￥", "＄", "％", "＃", "＆", "＊", "＠", "§",
+"¢", "£", "€", "¥", "$", "%", "#", "&", "*", "@", "+", "-", "="
+),
+"矢印・マーク" to listOf(
+"☆", "★", "○", "●", "◎", "◇", "◆", "□", "■", "△", "▲", "▽", "▼",
+"※", "〒", "→", "←", "↑", "↓", "↗", "↖", "↘", "↙", "⇒", "♂", "♀",
+"♥", "♪", "♫", "✓", "✔", "✕", "✗", "©", "®", "™"
+)
+)
+}
 }
