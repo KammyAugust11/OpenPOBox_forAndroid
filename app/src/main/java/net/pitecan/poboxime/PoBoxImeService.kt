@@ -1744,13 +1744,20 @@ for (i in 0 until rowSize) rowLayout.addView(makeKey(i))
 return rowLayout
 }
 
-/** Key label with a small flick-target hint, e.g. "q" + small "1". */
+/** Key label with a small flick-target hint below the main
+* letter, e.g. "q" over a small "1". The hint goes on its own
+* line so the Button centres it under the letter at the key's
+* horizontal centre for every key: as an inline suffix its
+* position used to depend on the letter's glyph width (only
+* the wide "w" landed centre-bottom; narrow letters pushed
+* the digit to the bottom-right). */
 private fun keyLabelWithHint(main: String, hint: String): CharSequence {
-val span = SpannableString(main + hint)
-span.setSpan(RelativeSizeSpan(0.6f), main.length, span.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+val span = SpannableString(main + "\n" + hint)
+val hintStart = main.length + 1
+span.setSpan(RelativeSizeSpan(0.6f), hintStart, span.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
 span.setSpan(
 ForegroundColorSpan(COLOR_SUBTEXT),
-main.length, span.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+hintStart, span.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
 )
 return span
 }
