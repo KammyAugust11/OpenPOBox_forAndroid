@@ -1491,9 +1491,16 @@ return n
 * the pattern directly. When every dictionary candidate in
 * the result has that composite shape, their true coverage
 * is the stem reading length, recovered from the word (see
-* okuriganaStemCoverage); for patterns of 5+ characters
-* they are fallback-grade by construction and are demoted
-* behind the kana fallbacks as a group.
+* okuriganaStemCoverage), and they rank by it like other
+* candidates: a composite whose stem covers most of the
+* pattern (気がする for "kigasuru", stem coverage 3) is a
+* real conversion and leads the dictionary group, while a
+* stem of coverage 2 or less (β/♭ symbols wearing the whole
+* pattern as kana) stays demoted by the rule in point 6.
+* (While the engine's mixed-encoding candidate bug was
+* live, composites displayed as mojibake and were demoted
+* as a group regardless of coverage; that workaround went
+* away with the decode fix.)
 */
 private fun assembleRanked(
 main: List<DisplayCandidate>,
@@ -1533,8 +1540,7 @@ fun coverage(dc: DisplayCandidate): Int =
 if (okuriganaScenario) stemCoverage[dc]?: 0
 else commonPrefixLength(dc.pattern?: "", pattern)
 fun demoted(dc: DisplayCandidate): Boolean =
-if (okuriganaScenario) pattern.length >= 5
-else pattern.length >= 5 && coverage(dc) <= 2
+pattern.length >= 5 && coverage(dc) <= 2
 val exact = dicts.filter { !okuriganaScenario && coverage(it) == pattern.length}
 // A dictionary word written in kana is string-identical to
 // the hiragana fallback of its own reading (e.g. the word
@@ -1543,12 +1549,16 @@ val exact = dicts.filter { !okuriganaScenario && coverage(it) == pattern.length}
 // whole pattern, promote the candidate equal to the
 // pattern's hiragana form to the head: it is either that
 // dictionary word or the literal input, and both belong
-// first when nothing converts the pattern better.
-val promoted = if (exact.isEmpty())
-fallbacks.firstOrNull { it.word == variants[0]} else null
+// first when nothing converts the pattern better. The one
+// exception is the okurigana scenario with a surviving
+// composite: the composite converts the whole pattern
+// (stem + kana tail), so it leads instead.
 val demotedGroup = dicts.filter { it !in exact && demoted(it)}
 val middle = dicts.filter { it !in exact && it !in demotedGroup}
 .sortedByDescending { coverage(it)}
+val promoted = if (exact.isEmpty() &&
+!(okuriganaScenario && middle.isNotEmpty()))
+fallbacks.firstOrNull { it.word == variants[0]} else null
 val list = mutableListOf<DisplayCandidate>()
 list.addAll(exact)
 if (promoted != null) list.add(promoted)

@@ -39,6 +39,101 @@ static long timeend()
 
 #define MAXWORDLEN 200
 
+/*
+ * EUC-JP -> UTF-8 conversion for engine-generated kana.
+ *
+ * The engine predates UTF-8: Roma2Kana() emits EUC-JP kana, while
+ * the bundled dictionary is UTF-8. Candidates therefore used to
+ * leave the engine in mixed encodings (dictionary word in UTF-8 +
+ * okurigana tail in EUC-JP, kana fallbacks in EUC-JP), and the
+ * receiving side had to guess an encoding per candidate - which
+ * mis-decoded UTF-8 words whose bytes also parse as EUC-JP.
+ * Converting at the exact points where the engine itself produces
+ * kana makes every candidate that leaves the engine UTF-8.
+ *
+ * The table covers exactly the JIS X 0208 pairs the romakana
+ * table can emit (rows 1, 4 and 5: symbols, hiragana, katakana),
+ * measured from romakana_he.c - 167 pairs including the A4->A5
+ * lead flip the candidate code applies for katakana forms, plus
+ * A4F4 (hiragana "vu", a JIS X 0213 addition the table emits).
+ * ASCII bytes pass through unchanged; a pair outside the table
+ * is copied verbatim (defensive - unreachable for Roma2Kana
+ * output), so conversion never destroys data.
+ */
+typedef struct { unsigned short euc; unsigned short ucs; } PobEucUcs;
+static PobEucUcs pob_euc_ucs[] = {
+	{0xA1A2,0x3001}, {0xA1A3,0x3002}, {0xA1BC,0x30FC}, {0xA4A1,0x3041}, {0xA4A2,0x3042}, {0xA4A3,0x3043},
+	{0xA4A4,0x3044}, {0xA4A5,0x3045}, {0xA4A6,0x3046}, {0xA4A7,0x3047}, {0xA4A8,0x3048}, {0xA4A9,0x3049},
+	{0xA4AA,0x304A}, {0xA4AB,0x304B}, {0xA4AC,0x304C}, {0xA4AD,0x304D}, {0xA4AE,0x304E}, {0xA4AF,0x304F},
+	{0xA4B0,0x3050}, {0xA4B1,0x3051}, {0xA4B2,0x3052}, {0xA4B3,0x3053}, {0xA4B4,0x3054}, {0xA4B5,0x3055},
+	{0xA4B6,0x3056}, {0xA4B7,0x3057}, {0xA4B8,0x3058}, {0xA4B9,0x3059}, {0xA4BA,0x305A}, {0xA4BB,0x305B},
+	{0xA4BC,0x305C}, {0xA4BD,0x305D}, {0xA4BE,0x305E}, {0xA4BF,0x305F}, {0xA4C0,0x3060}, {0xA4C1,0x3061},
+	{0xA4C2,0x3062}, {0xA4C3,0x3063}, {0xA4C4,0x3064}, {0xA4C5,0x3065}, {0xA4C6,0x3066}, {0xA4C7,0x3067},
+	{0xA4C8,0x3068}, {0xA4C9,0x3069}, {0xA4CA,0x306A}, {0xA4CB,0x306B}, {0xA4CC,0x306C}, {0xA4CD,0x306D},
+	{0xA4CE,0x306E}, {0xA4CF,0x306F}, {0xA4D0,0x3070}, {0xA4D1,0x3071}, {0xA4D2,0x3072}, {0xA4D3,0x3073},
+	{0xA4D4,0x3074}, {0xA4D5,0x3075}, {0xA4D6,0x3076}, {0xA4D7,0x3077}, {0xA4D8,0x3078}, {0xA4D9,0x3079},
+	{0xA4DA,0x307A}, {0xA4DB,0x307B}, {0xA4DC,0x307C}, {0xA4DD,0x307D}, {0xA4DE,0x307E}, {0xA4DF,0x307F},
+	{0xA4E0,0x3080}, {0xA4E1,0x3081}, {0xA4E2,0x3082}, {0xA4E3,0x3083}, {0xA4E4,0x3084}, {0xA4E5,0x3085},
+	{0xA4E6,0x3086}, {0xA4E7,0x3087}, {0xA4E8,0x3088}, {0xA4E9,0x3089}, {0xA4EA,0x308A}, {0xA4EB,0x308B},
+	{0xA4EC,0x308C}, {0xA4ED,0x308D}, {0xA4EE,0x308E}, {0xA4EF,0x308F}, {0xA4F2,0x3092}, {0xA4F3,0x3093},
+	{0xA4F4,0x3094}, {0xA5A1,0x30A1}, {0xA5A2,0x30A2}, {0xA5A3,0x30A3}, {0xA5A4,0x30A4}, {0xA5A5,0x30A5},
+	{0xA5A6,0x30A6}, {0xA5A7,0x30A7}, {0xA5A8,0x30A8}, {0xA5A9,0x30A9}, {0xA5AA,0x30AA}, {0xA5AB,0x30AB},
+	{0xA5AC,0x30AC}, {0xA5AD,0x30AD}, {0xA5AE,0x30AE}, {0xA5AF,0x30AF}, {0xA5B0,0x30B0}, {0xA5B1,0x30B1},
+	{0xA5B2,0x30B2}, {0xA5B3,0x30B3}, {0xA5B4,0x30B4}, {0xA5B5,0x30B5}, {0xA5B6,0x30B6}, {0xA5B7,0x30B7},
+	{0xA5B8,0x30B8}, {0xA5B9,0x30B9}, {0xA5BA,0x30BA}, {0xA5BB,0x30BB}, {0xA5BC,0x30BC}, {0xA5BD,0x30BD},
+	{0xA5BE,0x30BE}, {0xA5BF,0x30BF}, {0xA5C0,0x30C0}, {0xA5C1,0x30C1}, {0xA5C2,0x30C2}, {0xA5C3,0x30C3},
+	{0xA5C4,0x30C4}, {0xA5C5,0x30C5}, {0xA5C6,0x30C6}, {0xA5C7,0x30C7}, {0xA5C8,0x30C8}, {0xA5C9,0x30C9},
+	{0xA5CA,0x30CA}, {0xA5CB,0x30CB}, {0xA5CC,0x30CC}, {0xA5CD,0x30CD}, {0xA5CE,0x30CE}, {0xA5CF,0x30CF},
+	{0xA5D0,0x30D0}, {0xA5D1,0x30D1}, {0xA5D2,0x30D2}, {0xA5D3,0x30D3}, {0xA5D4,0x30D4}, {0xA5D5,0x30D5},
+	{0xA5D6,0x30D6}, {0xA5D7,0x30D7}, {0xA5D8,0x30D8}, {0xA5D9,0x30D9}, {0xA5DA,0x30DA}, {0xA5DB,0x30DB},
+	{0xA5DC,0x30DC}, {0xA5DD,0x30DD}, {0xA5DE,0x30DE}, {0xA5DF,0x30DF}, {0xA5E0,0x30E0}, {0xA5E1,0x30E1},
+	{0xA5E2,0x30E2}, {0xA5E3,0x30E3}, {0xA5E4,0x30E4}, {0xA5E5,0x30E5}, {0xA5E6,0x30E6}, {0xA5E7,0x30E7},
+	{0xA5E8,0x30E8}, {0xA5E9,0x30E9}, {0xA5EA,0x30EA}, {0xA5EB,0x30EB}, {0xA5EC,0x30EC}, {0xA5ED,0x30ED},
+	{0xA5EE,0x30EE}, {0xA5EF,0x30EF}, {0xA5F2,0x30F2}, {0xA5F3,0x30F3}, {0xA5F4,0x30F4},
+};
+#define POB_EUC_UCS_N (sizeof(pob_euc_ucs) / sizeof(pob_euc_ucs[0]))
+
+/* Convert a NUL-terminated EUC-JP kana string to UTF-8.
+ * Returns the output length (excluding the NUL). */
+int
+pobox_euc_to_utf8(UCHAR *in, UCHAR *out, int outcap)
+{
+	int i, o = 0;
+	if(outcap <= 0) return 0;
+	for(i = 0; in[i]; ){
+		if(in[i] < 0x80){
+			if(o + 1 >= outcap) break;
+			out[o++] = in[i++];
+			continue;
+		}
+		if(in[i+1]){
+			unsigned short key = (in[i] << 8) | in[i+1];
+			int lo = 0, hi = (int)POB_EUC_UCS_N - 1, found = -1;
+			while(lo <= hi){
+				int mid = (lo + hi) / 2;
+				if(pob_euc_ucs[mid].euc == key){ found = mid; break; }
+				if(pob_euc_ucs[mid].euc < key) lo = mid + 1; else hi = mid - 1;
+			}
+			if(found >= 0){
+				unsigned int u = pob_euc_ucs[found].ucs;
+				if(o + 3 >= outcap) break;
+				out[o++] = 0xE0 | (u >> 12);
+				out[o++] = 0x80 | ((u >> 6) & 0x3F);
+				out[o++] = 0x80 | (u & 0x3F);
+				i += 2;
+				continue;
+			}
+		}
+		/* Unknown pair: copy verbatim rather than dropping it. */
+		if(o + 2 >= outcap) break;
+		out[o++] = in[i++];
+		if(in[i]) out[o++] = in[i++];
+	}
+	out[o] = '\0';
+	return o;
+}
+
+
 #ifdef USELOOKUP
 #include "lookup.h"
 #endif
@@ -722,11 +817,20 @@ static void
 okurigana_add(PoBoxSearchContext *ctx, Dict *dict, int idx, UCHAR *pat, UCHAR *kana)
 {
 	DicEntry *e = &(dict->entry[idx]);
-	UCHAR wordbuf[100];
+	UCHAR wordbuf[MAXWORDLEN];
+	UCHAR kana_utf8[3 * MAXWORDLEN];
 	DicEntry de;
+	if(strlen(e->word) >= sizeof(wordbuf))
+		return;
 	strcpy(wordbuf,e->word);
 	Roma2Kana(pat + strlen(e->pat) - 1, kana, rktable);
-	strcat(wordbuf,kana);
+	/* The dictionary word is UTF-8 (bundled dictionary format)
+	 * while Roma2Kana emits EUC-JP: convert the tail so the
+	 * composite candidate is a single UTF-8 string. */
+	pobox_euc_to_utf8(kana, kana_utf8, sizeof(kana_utf8));
+	if(strlen(wordbuf) + strlen(kana_utf8) >= sizeof(wordbuf))
+		return;
+	strcat(wordbuf,kana_utf8);
 	de.word = wordbuf;
 	de.pat = pat;
 	de.context = NULL;
@@ -775,6 +879,7 @@ search_impl(PoBoxSearchContext *ctx, UCHAR *pat, int nthreads)
 
 	UCHAR searchpat[1000];
 	UCHAR kana[MAXWORDLEN];
+	UCHAR kana_utf8[3 * MAXWORDLEN];
 
 	Dict *dict;
 	DicEntry de;
@@ -798,12 +903,15 @@ search_impl(PoBoxSearchContext *ctx, UCHAR *pat, int nthreads)
 	if(ctx->exact){
 		Roma2Kana(pat,kana,rktable);
 		de.pat = pat;
-		de.word = kana;
 		de.context = NULL;
+		pobox_euc_to_utf8(kana,kana_utf8,sizeof(kana_utf8));
+		de.word = kana_utf8;
 		addcand_ctx(ctx,&de);
 		for(s=kana;*s;s+=2){
 			if(*s == 0xa4) *s = 0xa5;
 		}
+		pobox_euc_to_utf8(kana,kana_utf8,sizeof(kana_utf8));
+		de.word = kana_utf8;
 		addcand_ctx(ctx,&de);
 		de.word = pat;
 		addcand_ctx(ctx,&de);
@@ -870,6 +978,13 @@ search_impl(PoBoxSearchContext *ctx, UCHAR *pat, int nthreads)
 printf("dictno = %d\n",dicno);
 		dict = &(dictionaries[dicno]);
 		if(dict->poboxdict->type == POBOXDICT_STANDARD){
+			/* Rebuild the search pattern per dictionary: the
+			 * spaced-pattern retry below rewrites searchpat
+			 * in place, and that rewrite must not leak into
+			 * the next dictionary's approximate search (the
+			 * spaced form acts as a subsequence query whose
+			 * hits then suppress the okurigana search). */
+			sprintf(searchpat,"%s%s",pat,ctx->exact ? "" : " ");
 			for(m=1;ctx->ncands< MAXCANDS && m< 2;m++){
 				scan_segment(ctx,dict,searchpat,m,SEG_WORD,kanjipat,nthreads);
 			}
@@ -893,12 +1008,15 @@ printf("okurigana == pat=[%s]\n",pat);
 	if(ctx->ncands+3 < MAXCANDS){
 		Roma2Kana(pat,kana,rktable);
 		de.pat = pat;
-		de.word = kana;
 		de.context = NULL;
+		pobox_euc_to_utf8(kana,kana_utf8,sizeof(kana_utf8));
+		de.word = kana_utf8;
 		addcand_ctx(ctx,&de);
 		for(s=kana;*s;s+=2){
 			if(*s == 0xa4) *s = 0xa5;
 		}
+		pobox_euc_to_utf8(kana,kana_utf8,sizeof(kana_utf8));
+		de.word = kana_utf8;
 		addcand_ctx(ctx,&de);
 		de.word = pat;
 		addcand_ctx(ctx,&de);

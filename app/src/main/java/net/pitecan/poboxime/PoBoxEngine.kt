@@ -6,13 +6,14 @@ import java.nio.charset.Charset
 /**
  * Kotlin facade over the OpenPOBox engine (libpobox.so, see cpp/pobox_jni.c).
  *
- * Charset strategy (prototype stopgap): the engine is byte-oriented and
- * predates UTF-8. Patterns are romaji (ASCII, so EUC-JP bytes == ASCII).
- * Returned candidates are a mix of EUC-JP (engine-generated kana) and
- * Shift_JIS (dictionary words, because fugodic is SJIS). Each candidate
- * is decoded by trying EUC-JP first, then Shift_JIS — the same approach
- * used in the desktop verification (BUILD-NOTES.md). Once the engine and
- * dictionary are normalized to UTF-8 this layer becomes a plain decode.
+ * Charset strategy: the bundled dictionary is UTF-8, and the engine
+ * converts the kana it generates itself (kana fallbacks, okurigana
+ * tails, Roma2Kana results) to UTF-8 before returning it
+ * (pobox_euc_to_utf8 in poboxlib.c), so candidates arriving here
+ * are UTF-8. decodeCandidate still tries EUC-JP and Shift_JIS after
+ * UTF-8, but only as a legacy fallback for learning-dictionary
+ * entries written by older builds, whose bytes were stored raw.
+ * Patterns are romaji (ASCII, so EUC-JP bytes == ASCII).
  */
 object PoBoxEngine {
     private val EUC_JP: Charset = Charset.forName("EUC-JP")
@@ -124,8 +125,10 @@ object PoBoxEngine {
     /** Register [word] with reading [pattern] (romaji) in the learning dict. */
     fun register(word: String, pattern: String) {
         if (!isInitialized) return
-        // Words are stored in the dictionary in Shift_JIS (fugodic format).
-        nativeRegister(word.toByteArray(SHIFT_JIS), pattern.toByteArray(EUC_JP))
+        // Words are stored in the dictionary in UTF-8 (bundled
+        // dictionary format), so learned entries decode the same
+        // way as bundled ones.
+        nativeRegister(word.toByteArray(Charsets.UTF_8), pattern.toByteArray(EUC_JP))
     }
 
     fun close() {
@@ -135,25 +138,22 @@ object PoBoxEngine {
     }
 
     /**
-     * Candidate words arrive in mixed encodings: engine-generated
-     * kana and the original fugodic entries are EUC-JP, while the
-     * merged postal/modern entries are UTF-8. Decode order:
-     * strict EUC-JP, then strict UTF-8, then Shift_JIS. This is
-     * unambiguous in practice: every non-ASCII UTF-8 character
-     * contains a continuation byte (0x80-0xBF) where EUC-JP
-     * requires 0xA1-0xFE, so UTF-8 text always fails strict
-     * EUC-JP decoding at its first Japanese character, and EUC-JP
-     * kana lead bytes (0xA4/0xA5) are never valid UTF-8. Only
-     * okurigana candidates (UTF-8 word + EUC-JP kana suffix) can
-     * lose their suffix - a known, pre-existing limitation.
+     * Candidate words arrive in UTF-8: the bundled dictionary is
+     * UTF-8 and the engine converts its own kana output to UTF-8
+     * (pobox_euc_to_utf8), including okurigana composites, which
+     * are single UTF-8 strings now. UTF-8 is therefore tried
+     * FIRST - the previous EUC-JP-first order mis-decoded UTF-8
+     * words whose bytes also parse as valid EUC-JP (e.g. 絶好）
+     * into unrelated kanji. The EUC-JP / Shift_JIS fallbacks only
+     * serve learning-dictionary entries stored by older builds.
      */
     private fun decodeCandidate(bytes: ByteArray): String {
         return try {
-            EUC_JP.newDecoder().decode(java.nio.ByteBuffer.wrap(bytes)).toString()
+            Charsets.UTF_8.newDecoder()
+                .decode(java.nio.ByteBuffer.wrap(bytes)).toString()
         } catch (e: Exception) {
             try {
-                Charsets.UTF_8.newDecoder()
-                    .decode(java.nio.ByteBuffer.wrap(bytes)).toString()
+                EUC_JP.newDecoder().decode(java.nio.ByteBuffer.wrap(bytes)).toString()
             } catch (e2: Exception) {
                 String(bytes, SHIFT_JIS)
             }

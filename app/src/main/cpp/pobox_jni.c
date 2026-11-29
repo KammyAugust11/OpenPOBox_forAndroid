@@ -11,14 +11,16 @@
  *
  * Character encoding
  * ------------------
- * The engine predates UTF-8: patterns are ASCII romaji, internally
- * generated kana candidates are EUC-JP, and words loaded from the
- * bundled fugodic dictionary are Shift_JIS (see BUILD-NOTES.md in
- * openpobox-check). To keep this bridge byte-transparent, all string
- * parameters/results are byte arrays; charset handling (EUC-JP /
- * Shift_JIS <-> UTF-8) is done on the Kotlin side with java.nio.charset.
- * Long-term fix: normalize the dictionary to UTF-8 and teach the
- * engine UTF-8 (tracked in README.md "Remaining issues").
+ * The engine predates UTF-8: patterns are ASCII romaji and
+ * Roma2Kana() generates kana as EUC-JP, while the bundled
+ * dictionary is UTF-8. The encoding boundary is this bridge plus
+ * the candidate-generation points in poboxlib.c: kana the engine
+ * itself produces (kana fallbacks, okurigana tails, Roma2Kana
+ * results) is converted to UTF-8 with pobox_euc_to_utf8() before
+ * it crosses, so the Kotlin side receives UTF-8 only. (Legacy
+ * entries in a learning dictionary written by older builds can
+ * still hold EUC-JP / Shift_JIS bytes; the Kotlin decoder keeps
+ * those as fallbacks.)
  *
  * glib: the default (non-SARY) engine build uses no glib API at all
  * (verified on desktop: the binary links libc only), so nothing is
@@ -30,6 +32,11 @@
 #include <string.h>
 #include "engine/poboxlib.h"
 #include "engine/romakana.h"
+
+/* Defined in engine/poboxlib.c: converts the engine's own
+ * EUC-JP kana output to UTF-8, so strings crossing this bridge
+ * are UTF-8 (the bundled dictionary's encoding) throughout. */
+extern int pobox_euc_to_utf8(unsigned char *in, unsigned char *out, int outcap);
 
 #define MAXCANDS 100
 
@@ -224,9 +231,13 @@ Java_net_pitecan_poboxime_PoBoxEngine_nativeRoma2Kana(JNIEnv *env, jobject thiz,
         return out;
     }
     unsigned char kana[256];
+    unsigned char kana_utf8[3 * 256];
     Roma2Kana(roma, kana, table);
     free(roma);
-    return to_bytes(env, kana);
+    /* Roma2Kana emits EUC-JP; convert so the Kotlin side only
+     * ever receives UTF-8 from the engine. */
+    pobox_euc_to_utf8(kana, kana_utf8, sizeof(kana_utf8));
+    return to_bytes(env, kana_utf8);
 }
 
 JNIEXPORT void JNICALL
