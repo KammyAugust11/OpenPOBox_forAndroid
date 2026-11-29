@@ -84,4 +84,13 @@ POBOX_INT pobox_search_ctx(PoBoxSearchContext *ctx, unsigned char *pattern);
 POBOX_INT pobox_searchctx_getcands(PoBoxSearchContext *ctx,
 	unsigned char **cands, unsigned char **patterns, POBOX_INT first, POBOX_INT n);
 void pobox_searchctx_select(PoBoxSearchContext *ctx, POBOX_INT selindex);
+
+//
+//	Phase 2: the same search, but the dictionary scan inside is
+//	split across nthreads workers (results are identical to the
+//	sequential search: dictionary order and the MAXCANDS rule
+//	are preserved).  nthreads <= 1 is exactly pobox_search().
+//
+POBOX_INT pobox_search_par(unsigned char *pattern, int nthreads);
+POBOX_INT pobox_search_ctx_par(PoBoxSearchContext *ctx, unsigned char *pattern, int nthreads);
 #endif
