@@ -1361,17 +1361,21 @@ sendEnterKey()
 }
 
 /**
-* Enter delivery, AOSP/OpenBoard style. When the editor
-* declares an action (send / go / search / next / done...)
-* and does not set IME_FLAG_NO_ENTER_ACTION, and the field
-* is not multi-line, perform that action: the app asked for
-* it (a search box submits, a chat box sends). Otherwise
-* send a KEYCODE_ENTER down/up pair, which is what a
-* physical keyboard and Gboard deliver: multi-line fields
-* (LINE's message input among them) turn it into a newline,
-* while a committed "\n" text is silently dropped by apps
-* that filter committed text - the newline never landed in
-* LINE that way.
+* Enter delivery. When the editor declares an action
+* (send / go / search / next / done...) and does not set
+* IME_FLAG_NO_ENTER_ACTION, and the field is not
+* multi-line, perform that action: the app asked for it
+* (a search box submits, a chat box sends). Otherwise the
+* newline is inserted as text, Gboard-style. A
+* KEYCODE_ENTER key-event pair was tried in between
+* (cddff4c), but some editors (React Native / WebView
+* based fields, e.g. the Muse app and X) turn a key-event
+* Enter into a space instead of a newline, while the same
+* fields accept a committed "\n" - verified on-device
+* against Gboard in the same fields. (The original LINE
+* failure that motivated the key events was in hindsight
+* the 24dp flick threshold: the newline flick never fired
+* at all. The threshold is 12dp now.)
 */
 private fun sendEnterKey() {
 val ic = currentInputConnection?: return
@@ -1389,8 +1393,7 @@ action!= EditorInfo.IME_ACTION_UNSPECIFIED
 ic.performEditorAction(action)
 return
 }
-ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER))
-ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ENTER))
+ic.commitText("\n", 1)
 }
 
 /**
