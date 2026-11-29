@@ -817,7 +817,12 @@ plainKey(if (englishMode) "A" else "あ", function = true) { cycleInputMode()}
 // plainKey returns View; the underlying key is a Button.
 .also { modeKeyView = it as TextView}
 )
-bottom.addView(plainKey("123", function = true) { showSurface(Surface.NUMPAD)})
+// 123 key: tap switches to the numpad; a long press opens
+// the symbol palette directly - symbols live behind this
+// key's hold, not on the digit keys themselves.
+bottom.addView(plainKey("123", function = true,
+onLongPress = { showSurface(Surface.SYMBOLS)},
+longPressLabel = "記号") { showSurface(Surface.NUMPAD)})
 bottom.addView(plainKey("、", function = true) { insertLiteral("、")})
 bottom.addView(
 // Candidate key: tap toggles the expanded candidate
