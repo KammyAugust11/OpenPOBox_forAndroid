@@ -202,6 +202,10 @@ private enum class AssistMode(val label: String) {
 NORMAL("通常"), WIDE("ワイド"), HIGHLIGHT("ハイライト"), DYNAMIC("ダイナミック")
 }
 private var assistMode = AssistMode.NORMAL
+/** Dynamic assist keyboard is opt-in (settings toggle,
+* default off): while off, the strip cycle skips it and a
+* saved DYNAMIC mode falls back to NORMAL. */
+private var dynamicEnabled = false
 private lateinit var assistToggle: TextView
 private val letterKeyViews = mutableMapOf<Char, View>()
 
@@ -254,6 +258,29 @@ performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
 private fun reloadHapticsPref() {
 hapticsEnabled = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
 .getBoolean(PREF_HAPTICS, true)
+}
+
+/** Reads the Dynamic assist-keyboard opt-in toggle
+* (settings screen; absent means off). */
+private fun loadDynamicEnabledPref(): Boolean =
+getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+.getBoolean(PREF_DYNAMIC_ENABLED, false)
+
+/** Re-reads the Dynamic opt-in toggle; called at service
+* start and on every input start, like the haptics toggle.
+* When the toggle is off and the current mode is DYNAMIC,
+* the mode falls back to NORMAL and the fallback is
+* persisted, so the user is never stranded on a keyboard
+* the settings say is disabled. */
+private fun reloadDynamicEnabledPref() {
+dynamicEnabled = loadDynamicEnabledPref()
+if (!dynamicEnabled && assistMode == AssistMode.DYNAMIC) {
+assistMode = AssistMode.NORMAL
+getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
+.putInt(PREF_ASSIST_MODE, assistMode.ordinal).apply()
+updateAssistToggle()
+updateAssistKeys()
+}
 }
 
 /**
@@ -415,6 +442,7 @@ directMode = prefs.getBoolean(PREF_DIRECT_MODE, false)
 assistMode = AssistMode.values()
 .getOrElse(prefs.getInt(PREF_ASSIST_MODE, 0)) { AssistMode.NORMAL }
 englishMode = prefs.getBoolean(PREF_ENGLISH_MODE, false)
+reloadDynamicEnabledPref()
 // Startup load timing (see PerfStats): the dictionary-file
 // preparation below vs. the engine init call are timed
 // separately, to test the "stall right after an update"
@@ -786,6 +814,7 @@ super.onStartInput(attribute, restarting)
 reloadHapticsPref()
 reloadLongPressPrefs()
 longPressDelayMs = loadLongPressDelayPref()
+reloadDynamicEnabledPref()
 privateInput = isPrivateField(attribute)
 clearComposing()
 PoBoxEngine.clearContext()
@@ -1983,8 +2012,13 @@ modeToggle.text = if (directMode) "直変" else "予測"
 }
 
 private fun cycleAssistMode() {
-val values = AssistMode.values()
-assistMode = values[(assistMode.ordinal + 1) % values.size]
+// Dynamic is opt-in: while its settings toggle is off it
+// is skipped, so the cycle is 通常/ワイド/ハイライト only.
+val values = AssistMode.values().filter {
+dynamicEnabled || it!= AssistMode.DYNAMIC
+}
+val current = values.indexOf(assistMode)
+assistMode = values[(current + 1) % values.size]
 getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
 .putInt(PREF_ASSIST_MODE, assistMode.ordinal).apply()
 updateAssistToggle()
@@ -2873,6 +2907,7 @@ const val SYMBOL_FILTER_ALL = "すべて"
 const val PREFS_NAME = "pobox_ime"
 const val PREF_DIRECT_MODE = "direct_mode"
 const val PREF_ASSIST_MODE = "assist_mode"
+const val PREF_DYNAMIC_ENABLED = "dynamic_enabled"
 const val PREF_ENGLISH_MODE = "english_mode"
 const val PREF_HAPTICS = "haptics"
 // Per-letter long-press assignment (see longPressMap):
