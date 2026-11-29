@@ -14,6 +14,7 @@ import android.text.style.ForegroundColorSpan
 import android.text.style.RelativeSizeSpan
 import android.view.GestureDetector
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
@@ -134,6 +135,24 @@ private var spaceKeyView: View? = null
 private var formOverride: String? = null
 private var formOverrideIndex = -1
 
+/** Key haptics toggle (settings screen; default on). */
+private var hapticsEnabled = true
+
+/** Haptic feedback for a key press, gated by the toggle. */
+private fun View.keyHaptic() {
+if (hapticsEnabled) {
+performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+}
+}
+
+/** Re-reads the haptics toggle (set from the settings
+* screen); called at service start and on every input start
+* so a change applies the next time the keyboard opens. */
+private fun reloadHapticsPref() {
+hapticsEnabled = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+.getBoolean(PREF_HAPTICS, true)
+}
+
 private lateinit var candidateBar: LinearLayout
 private lateinit var candidateScroll: HorizontalScrollView
 private lateinit var readingLabel: TextView
@@ -228,6 +247,7 @@ else -> refreshCandidates()
 override fun onCreate() {
 super.onCreate()
 applyPalette()
+reloadHapticsPref()
 val prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
 directMode = prefs.getBoolean(PREF_DIRECT_MODE, false)
 assistMode = AssistMode.values()
@@ -337,7 +357,7 @@ setColor(COLOR_KEY_BG)
 setStroke(dp(1), COLOR_KEY_STROKE)
 }
 setTextColor(COLOR_TEXT)
-setOnClickListener { toggleDirectMode()}
+setOnClickListener { it.keyHaptic(); toggleDirectMode()}
 }
 updateModeToggle()
 strip.addView(modeToggle)
@@ -358,7 +378,7 @@ setColor(COLOR_KEY_BG)
 setStroke(dp(1), COLOR_KEY_STROKE)
 }
 setTextColor(COLOR_TEXT)
-setOnClickListener { cycleAssistMode()}
+setOnClickListener { it.keyHaptic(); cycleAssistMode()}
 }
 updateAssistToggle()
 strip.addView(assistToggle)
@@ -474,6 +494,7 @@ setStroke(dp(1), COLOR_KEY_STROKE)
 }
 setTextColor(COLOR_TEXT)
 setOnClickListener {
+it.keyHaptic()
 hideExpandedCandidates()
 commitCandidate(index)
 }
@@ -491,6 +512,7 @@ expandGrid.addView(row)
 
 override fun onStartInput(attribute: EditorInfo?, restarting: Boolean) {
 super.onStartInput(attribute, restarting)
+reloadHapticsPref()
 clearComposing()
 PoBoxEngine.clearContext()
 if (::keyboardContainer.isInitialized) showSurface(Surface.LETTERS)
@@ -813,7 +835,7 @@ setStroke(dp(1), COLOR_KEY_STROKE)
 }
 setTextColor(COLOR_TEXT)
 if (selected) typeface = Typeface.DEFAULT_BOLD
-setOnClickListener { onClick()}
+setOnClickListener { it.keyHaptic(); onClick()}
 }
 }
 
@@ -960,7 +982,7 @@ setStroke(dp(1), COLOR_KEY_STROKE)
 }
 setTextColor(COLOR_TEXT)
 // Kaomoji commit literally, exactly as registered.
-setOnClickListener { insertLiteral(entry)}
+setOnClickListener { it.keyHaptic(); insertLiteral(entry)}
 }
 }
 
@@ -1672,7 +1694,7 @@ setColor(COLOR_KEY_BG)
 setStroke(dp(1), COLOR_KEY_STROKE)
 }
 setTextColor(COLOR_TEXT)
-setOnClickListener { commitCandidate(index)}
+setOnClickListener { it.keyHaptic(); commitCandidate(index)}
 }
 }
 
@@ -1825,6 +1847,7 @@ flickArmed = false
 repeatFired = false
 longPressFired = false
 isPressed = true
+keyHaptic()
 startRepeat()
 startLongPress()
 return true
@@ -1944,6 +1967,7 @@ const val PREFS_NAME = "pobox_ime"
 const val PREF_DIRECT_MODE = "direct_mode"
 const val PREF_ASSIST_MODE = "assist_mode"
 const val PREF_ENGLISH_MODE = "english_mode"
+const val PREF_HAPTICS = "haptics"
 
 /** Full-width katakana -> half-width (dakuten forms become 2 chars). */
 val HALFWIDTH_KATAKANA: Map<Char, String> = mapOf(
