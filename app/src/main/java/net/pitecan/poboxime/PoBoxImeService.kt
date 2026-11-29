@@ -104,6 +104,34 @@ private val composing = StringBuilder()
 private var candidates: List<DisplayCandidate> = emptyList()
 private var currentSurface = Surface.LETTERS
 
+/**
+* Cursor offset within the displayed composing text (kana
+* characters), as last reported by onUpdateSelection; null
+* when untracked - in particular right after typing, when
+* the cursor sits at the end of the composition.
+*/
+private var cursorKanaOffset: Int? = null
+
+/**
+* Absolute start of the composing region in the editor
+* text, as last reported by onUpdateSelection
+* (candidatesStart); applyComposingText uses it to place
+* the cursor back at the split point. -1 when unknown.
+*/
+private var composingStartAbs = -1
+
+/**
+* A cursor split of the current composition: the romaji
+* head pattern before the cursor and its length in kana
+* characters. Null means the cursor is at the end (or
+* outside) and conversion covers the whole pattern.
+*/
+private data class CursorSplit(
+val headPattern: String,
+val headKanaLength: Int
+)
+private var activeSplit: CursorSplit? = null
+
 /** True while the strip shows post-commit next-word candidates. */
 private var showingContextCandidates = false
 private lateinit var expandContainer: LinearLayout
@@ -524,11 +552,50 @@ hideFlickPreview()
 super.onFinishInputView(finishingInput)
 }
 
+/**
+* Tracks the cursor inside the composition. The framework
+* reports the composing region itself (candidatesStart /
+* candidatesEnd), so the offset within the displayed kana
+* is exact - no guessing from the surrounding text. When
+* the split point changes, the candidate strip is rebuilt
+* for the new head pattern: the strip converts only what
+* is before the cursor. Reports caused by our own
+* applyComposingText (cursor placed back at the split
+* point) recompute the same split and stop there, so this
+* cannot loop.
+*/
+override fun onUpdateSelection(
+oldSelStart: Int, oldSelEnd: Int,
+newSelStart: Int, newSelEnd: Int,
+candidatesStart: Int, candidatesEnd: Int
+) {
+super.onUpdateSelection(oldSelStart, oldSelEnd, newSelStart,
+newSelEnd, candidatesStart, candidatesEnd)
+if (candidatesStart >= 0) composingStartAbs = candidatesStart
+if (englishMode || composing.isEmpty() ||
+composing.none { it.isLetter()}
+) {
+cursorKanaOffset = null
+return
+}
+val offset = if (candidatesStart < 0 || newSelStart!= newSelEnd) null
+else (newSelStart - candidatesStart)
+.takeIf { it in 0..displayComposing().length }
+if (offset == cursorKanaOffset) return
+cursorKanaOffset = offset
+if (computeSplit()?.headPattern!= activeSplit?.headPattern) {
+refreshCandidates()
+}
+}
+
 // ---- surface switching ----------------------------------------------
 
 private fun showSurface(surface: Surface) {
 val previous = currentSurface
 if (surface!= previous) {
+// A surface switch finalises any pending composition
+// as a whole; a cursor split does not carry over.
+clearSplitAndRefresh()
 // Leaving the numpad with digits pending commits them as
 // digits; entering it with a Japanese composition pending
 // finalises that composition POBox-style (top candidate).
@@ -995,6 +1062,9 @@ setOnClickListener { it.keyHaptic(); insertLiteral(entry)}
 private fun onLetter(ch: Char) {
 formOverride = null
 formOverrideIndex = -1
+// Typing appends to the pattern and returns the cursor
+// to its end: any cursor split is over.
+cursorKanaOffset = null
 composing.append(ch)
 if (englishMode) refreshEnglishComposing() else refreshCandidates()
 }
@@ -1040,6 +1110,8 @@ else -> Unit // symbols/kaomoji have no mode key
 */
 private fun toggleEnglishMode() {
 if (composing.isNotEmpty()) {
+// The switch finalises the whole composition.
+clearSplitAndRefresh()
 if (!englishMode &&!showingContextCandidates && candidates.isNotEmpty()) {
 commitCandidate(0)
 } else {
@@ -1086,6 +1158,9 @@ currentInputConnection?.sendKeyEvent(KeyEvent(KeyEvent.ACTION_UP, code))
 */
 private fun onEnterKey() {
 if (composing.isNotEmpty()) {
+// Enter finalises the whole composition before the
+// break; a cursor split does not apply to it.
+clearSplitAndRefresh()
 if (!englishMode && composing.any { it.isLetter()}) {
 commitComposingKana()
 } else if (!englishMode &&!showingContextCandidates && candidates.isNotEmpty()) {
@@ -1172,11 +1247,33 @@ clearComposing()
 */
 private fun commitComposingKana() {
 if (composing.isEmpty()) return
+val split = activeSplit
+if (split == null) {
 val kana = displayComposing()
 currentInputConnection?.commitText(kana, 1)
 PoBoxEngine.setContext(kana)
 clearComposing()
 showContextCandidates()
+return
+}
+// Cursor inside the composition: commit only the kana
+// before the cursor (in the displayed form, so a form
+// override applies to the head) and keep composing the
+// rest - the same shrink-commit-recompose sequence as
+// a partial candidate commit, minus the learning.
+val headText = displayComposing().substring(0, split.headKanaLength)
+val ic = currentInputConnection
+ic?.beginBatchEdit()
+ic?.setComposingText(headText, 1)
+ic?.commitText(headText, 1)
+ic?.endBatchEdit()
+PoBoxEngine.setContext(headText)
+composing.delete(0, split.headPattern.length)
+formOverride = null
+formOverrideIndex = -1
+cursorKanaOffset = null
+activeSplit = null
+refreshCandidates()
 }
 
 /**
@@ -1186,6 +1283,10 @@ showContextCandidates()
 */
 private fun insertLiteral(text: String) {
 if (composing.isNotEmpty()) {
+// The literal follows the WHOLE composition, so a
+// cursor split is dropped first: the top candidate
+// committed below must be the whole pattern's.
+clearSplitAndRefresh()
 if (candidates.isNotEmpty()) {
 commitCandidate(0)
 } else {
@@ -1201,6 +1302,9 @@ private fun onDelete() {
 if (composing.isNotEmpty()) {
 formOverride = null
 formOverrideIndex = -1
+// Deleting works on the pattern tail as before; a
+// cursor split does not survive it.
+cursorKanaOffset = null
 composing.deleteCharAt(composing.length - 1)
 when {
 englishMode && composing.isNotEmpty() -> refreshEnglishComposing()
@@ -1257,15 +1361,63 @@ else -> currentInputConnection?.commitText(" ", 1)
 
 private fun commitCandidate(index: Int) {
 val dc = candidates.getOrNull(index)?: return
+// How much of the romaji pattern this candidate consumes:
+// a partial candidate consumes its own reading (a prefix
+// of the searched pattern); anything else consumes the
+// whole searched pattern - which, with a cursor split
+// active, is only the head pattern before the cursor.
+val fullPattern = composing.toString()
+val consumed = dc.learnPattern?: effectivePattern()
+val rest = if (fullPattern.startsWith(consumed)) {
+fullPattern.substring(consumed.length)
+} else {
+// Defensive: a candidate that does not consume a
+// prefix of the pattern falls back to the whole-
+// composition commit below.
+""
+}
+if (rest.isEmpty()) {
+// The whole composition is consumed: the established
+// flow - commit over the composing region, learn,
+// and offer the tsunagari next-word candidates.
 currentInputConnection?.commitText(dc.word, 1)
-// Learning: select() registers the word in the learning
-// dictionary (front of the dictionary -> front of the
-// candidates next time). It must be called while the engine's
-// current candidate list is still the one on display, i.e.
-// before the next search - which only happens on the next
-// keystroke, so calling it here is safe. Partial candidates
-// (from an auxiliary search) register by word+reading instead;
-// form variants are committed without learning.
+learnSelection(dc)
+clearComposing()
+showContextCandidates()
+return
+}
+// Partial consumption (a partial candidate, or any
+// candidate tapped with the cursor inside the
+// composition): shrink the composing region to the
+// consumed part, commit the word over it, and keep
+// composing the rest. The editor calls are batched so
+// the intermediate state (tail briefly missing) is
+// never presented.
+val ic = currentInputConnection
+ic?.beginBatchEdit()
+ic?.setComposingText(PoBoxEngine.roma2Kana(consumed), 1)
+ic?.commitText(dc.word, 1)
+ic?.endBatchEdit()
+learnSelection(dc)
+composing.delete(0, consumed.length)
+formOverride = null
+formOverrideIndex = -1
+cursorKanaOffset = null
+activeSplit = null
+refreshCandidates()
+}
+
+/**
+* The learning side of choosing [dc]: select() registers
+* the word in the learning dictionary (front of the
+* dictionary -> front of the candidates next time). It
+* must be called while the engine's current candidate
+* list is still the one on display, i.e. before the next
+* search. Partial candidates (from an auxiliary search)
+* register by word+reading instead; form variants are
+* committed without learning.
+*/
+private fun learnSelection(dc: DisplayCandidate) {
 when {
 dc.engineIndex!= null -> PoBoxEngine.select(dc.engineIndex)
 dc.learnPattern!= null -> {
@@ -1274,10 +1426,6 @@ PoBoxEngine.setContext(dc.word)
 }
 else -> PoBoxEngine.setContext(dc.word)
 }
-clearComposing()
-// Tsunagari: immediately offer the next-word candidates for
-// the word just committed (the engine's context search).
-showContextCandidates()
 }
 
 /**
@@ -1337,7 +1485,7 @@ assistToggle.text = assistMode.label
 * whose readings do not extend the pattern).
 */
 private fun possibleNextChars(): Set<Char>? {
-val prefix = composing.toString()
+val prefix = effectivePattern()
 // No pattern, no constraint: with an empty composing the
 // strip may be showing context candidates, but those
 // predict the next word, not the next keystroke - letting
@@ -1407,15 +1555,122 @@ view.layoutParams = lp
 private fun displayComposing(): String =
 formOverride?: PoBoxEngine.roma2Kana(composing.toString())
 
+/** The pattern the candidate search runs on: the head
+* pattern before the cursor while a cursor split is
+* active, the whole pattern otherwise. */
+private fun effectivePattern(): String =
+activeSplit?.headPattern?: composing.toString()
+
+/**
+* Mora boundaries of [pattern] as (romaji length, kana
+* length) pairs in increasing order. A prefix of the
+* pattern is a boundary when Roma2Kana converts it
+* completely (nothing left in romaji) AND the result is a
+* prefix of the full conversion - the second condition
+* rejects end-of-input quirks of the conversion (the
+* "kanni" rule) at positions where the whole string
+* converts differently. Always contains (0, 0) and the
+* full-length pair.
+*/
+private fun moraBoundaries(
+pattern: String, kana: String
+): List<Pair<Int, Int>> {
+val bounds = mutableListOf(0 to 0)
+for (len in 1 until pattern.length) {
+val prefix = pattern.substring(0, len)
+val converted = PoBoxEngine.roma2Kana(prefix)
+if (converted == prefix) continue
+if (converted.any { it in 'a'..'z' || it in 'A'..'Z'}) continue
+if (!kana.startsWith(converted)) continue
+bounds.add(len to converted.length)
+}
+bounds.add(pattern.length to kana.length)
+return bounds
+}
+
+/**
+* The cursor split of the current composition, derived
+* from the cursor offset last reported by
+* onUpdateSelection. Null - whole-pattern behaviour - when
+* the cursor is untracked, at the end of the composition,
+* or when the displayed form's length differs from the
+* plain hiragana form (half-width and ASCII form overrides
+* have no kana-offset correspondence). A cursor inside a
+* mora (e.g. between the two kana of a digraph like きゃ)
+* rounds down to the previous mora boundary, so the head
+* always ends at a syllable boundary: the split can
+* neither crash nor half-convert a syllable.
+*/
+private fun computeSplit(): CursorSplit? {
+val offset = cursorKanaOffset?: return null
+if (englishMode || composing.isEmpty()) return null
+val pattern = composing.toString()
+if (pattern.none { it.isLetter()}) return null
+val hiragana = PoBoxEngine.roma2Kana(pattern)
+if (displayComposing().length!= hiragana.length) return null
+if (offset >= hiragana.length) return null
+val boundary = moraBoundaries(pattern, hiragana)
+.lastOrNull { it.second <= offset}?: return null
+if (boundary.first == 0 || boundary.first == pattern.length) {
+return null
+}
+return CursorSplit(
+pattern.substring(0, boundary.first), boundary.second
+)
+}
+
+/**
+* Applies the composing text to the editor. With a cursor
+* split active, the cursor is placed back at the split
+* point afterwards, so refreshing the candidates does not
+* yank it to the end of the composition. (setSelection
+* positions are absolute in the editor text; the
+* composing region start is tracked from
+* onUpdateSelection. The pair of calls is batched so the
+* editor does not report the intermediate end-of-text
+* position back to us.)
+*/
+private fun applyComposingText(display: String) {
+val ic = currentInputConnection?: return
+ic.beginBatchEdit()
+ic.setComposingText(display, 1)
+val split = activeSplit
+if (split!= null && composingStartAbs >= 0) {
+val pos = composingStartAbs + split.headKanaLength
+ic.setSelection(pos, pos)
+}
+ic.endBatchEdit()
+}
+
+/**
+* Drops the cursor split and rebuilds the candidates for
+* the whole pattern. Used by the paths that finalise the
+* composition as a whole (literal insertion, enter, mode
+* and surface switches): their top candidate must be the
+* whole pattern's, not the head's.
+*/
+private fun clearSplitAndRefresh() {
+if (activeSplit == null) return
+cursorKanaOffset = null
+activeSplit = null
+refreshCandidates()
+}
+
 private fun refreshCandidates() {
 // Search on every keystroke: the strip updates incrementally
 // and candidates exist before the reading is complete
 // (partial readings, consonant-only input included).
 showingContextCandidates = false
+activeSplit = computeSplit()
 if (composing.isEmpty()) {
 candidates = emptyList()
 } else {
-val pattern = composing.toString()
+// With the cursor inside the composition, the strip
+// converts only the part before the cursor, so the
+// search (and the partial candidates and the ranking)
+// run on the head pattern; the display still shows
+// the whole composition.
+val pattern = effectivePattern()
 // Partial candidates （部分確定） are gathered FIRST: the
 // main search must run last, because select() indices refer
 // to the engine's most recent search result.
@@ -1437,7 +1692,7 @@ renderCandidates()
 updateAssistKeys()
 val display = displayComposing()
 readingLabel.text = display
-currentInputConnection?.setComposingText(display, 1)
+applyComposingText(display)
 }
 
 /**
@@ -1723,6 +1978,9 @@ private fun clearComposing() {
 composing.setLength(0)
 formOverride = null
 formOverrideIndex = -1
+cursorKanaOffset = null
+activeSplit = null
+composingStartAbs = -1
 candidates = emptyList()
 showingContextCandidates = false
 if (::candidateBar.isInitialized) candidateBar.removeAllViews()
