@@ -730,6 +730,29 @@ LinearLayout.LayoutParams.MATCH_PARENT, dp(PALETTE_HEIGHT_DP)
 )
 addView(kaomojiGrid)
 }
+// Horizontal flicks on the grid switch the category (left
+// flick = next, right flick = previous, clamped at both ends;
+// no wrap). The listener never consumes the event, so
+// vertical scrolling and chip taps are unaffected.
+val categoryFling = GestureDetector(
+this@PoBoxImeService,
+object: GestureDetector.SimpleOnGestureListener() {
+override fun onFling(
+e1: MotionEvent?, e2: MotionEvent, vx: Float, vy: Float
+): Boolean {
+if (kotlin.math.abs(vx) > 600f &&
+kotlin.math.abs(vx) > kotlin.math.abs(vy) * 1.5f
+) {
+switchKaomojiCategory(if (vx < 0) 1 else -1)
+}
+return false
+}
+}
+)
+scroll.setOnTouchListener { _, ev ->
+categoryFling.onTouchEvent(ev)
+false
+}
 container.addView(scroll)
 container.addView(navRow(Surface.KAOMOJI))
 return container
@@ -769,6 +792,18 @@ line.isNotEmpty() -> parsed.lastOrNull()?.second?.add(line)
 return parsed
 .map { (name, items) -> name to items.toList()}
 .filter { it.second.isNotEmpty()}
+}
+
+/** Moves the kaomoji category by [delta], clamped at both ends. */
+private fun switchKaomojiCategory(delta: Int) {
+if (kaomojiData.isEmpty()) return
+val idx = kaomojiData.indexOfFirst { it.first == kaomojiCategory}
+if (idx < 0) return
+val next = (idx + delta).coerceIn(0, kaomojiData.size - 1)
+if (next == idx) return
+kaomojiCategory = kaomojiData[next].first
+renderKaomojiChips()
+renderKaomojiGrid()
 }
 
 private fun renderKaomojiChips() {
