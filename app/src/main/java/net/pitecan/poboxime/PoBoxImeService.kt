@@ -4,6 +4,8 @@ import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.inputmethodservice.InputMethodService
+import android.os.Handler
+import android.os.Looper
 import android.text.SpannableString
 import android.text.Spanned
 import android.text.style.ForegroundColorSpan
@@ -94,6 +96,7 @@ private var kaomojiLoaded = false
 private var kaomojiCategory: String = ""
 
 private var flickPreview: PopupWindow? = null
+private val repeatHandler = Handler(Looper.getMainLooper())
 private var flickPreviewText: TextView? = null
 
 private fun dp(value: Int): Int =
@@ -129,6 +132,7 @@ PoBoxEngine.init(learnDict)
 
 override fun onDestroy() {
 hideFlickPreview()
+repeatHandler.removeCallbacksAndMessages(null)
 PoBoxEngine.close()
 super.onDestroy()
 }
@@ -216,8 +220,8 @@ keyboardContainer.addView(view)
 }
 
 /** A plain (non-flick) key with the standard key styling. */
-private fun plainKey(label: CharSequence, action: () -> Unit): View =
-flickKey(label = label, flickLabel = null, onTap = action)
+private fun plainKey(label: CharSequence, repeatable: Boolean = false, action: () -> Unit): View =
+flickKey(label = label, flickLabel = null, onTap = action, repeatable = repeatable)
 
 /**
 * Navigation row shared by all surfaces: a button for every other
@@ -232,7 +236,7 @@ if (current!= Surface.LETTERS) row.addView(plainKey("ABC") { showSurface(Surface
 if (current!= Surface.NUMPAD) row.addView(plainKey("123") { showSurface(Surface.NUMPAD)})
 if (current!= Surface.SYMBOLS) row.addView(plainKey("記号") { showSurface(Surface.SYMBOLS)})
 if (current!= Surface.KAOMOJI) row.addView(plainKey("顔") { showSurface(Surface.KAOMOJI)})
-row.addView(plainKey("⌫") { onDelete()})
+row.addView(plainKey("⌫", repeatable = true) { onDelete()})
 return row
 }
 
@@ -273,7 +277,7 @@ if (i < bottomRow.length) {
 val ch = bottomRow[i]
 flickKey(label = ch.toString(), flickLabel = null, onTap = { onLetter(ch)})
 } else {
-flickKey(label = "⌫", flickLabel = null, onTap = { onDelete()})
+flickKey(label = "⌫", flickLabel = null, onTap = { onDelete()}, repeatable = true)
 }
 })
 
@@ -317,7 +321,7 @@ gravity = Gravity.CENTER
 }
 keys.forEach { key ->
 if (key == "⌫") {
-row.addView(plainKey(key) { onDelete()})
+row.addView(plainKey(key, repeatable = true) { onDelete()})
 } else {
 row.addView(plainKey(key) { insertLiteral(key)})
 }
@@ -694,9 +698,10 @@ private fun flickKey(
 label: CharSequence,
 flickLabel: String?,
 onTap: () -> Unit,
-onFlick: (() -> Unit)? = null
+onFlick: (() -> Unit)? = null,
+repeatable: Boolean = false
 ): FlickKeyButton {
-return FlickKeyButton(flickLabel, onTap, onFlick).apply {
+return FlickKeyButton(flickLabel, onTap, onFlick, repeatable).apply {
 text = label
 setAllCaps(false)
 transformationMethod = null
@@ -714,18 +719,45 @@ layoutParams = LinearLayout.LayoutParams(0, dp(KEY_HEIGHT_DP), 1f)
 private inner class FlickKeyButton(
 private val flickLabel: String?,
 private val tapAction: () -> Unit,
-private val flickAction: (() -> Unit)?
+private val flickAction: (() -> Unit)?,
+private val repeatable: Boolean = false
 ): Button(this@PoBoxImeService) {
 
 private var downY = 0f
 private var flickArmed = false
+private var repeatFired = false
+
+// Key repeat (used by the backspace keys): while the key stays
+// held, the first repeat fires REPEAT_INITIAL_DELAY_MS after the
+// press and further repeats follow every REPEAT_INTERVAL_MS.
+// Each repeat re-invokes the tap action, i.e. the existing
+// single-delete semantics repeated unchanged.
+private val repeatTick = object: Runnable {
+override fun run() {
+repeatFired = true
+tapAction()
+repeatHandler.postDelayed(this, REPEAT_INTERVAL_MS)
+}
+}
+
+private fun startRepeat() {
+if (!repeatable) return
+repeatHandler.removeCallbacks(repeatTick)
+repeatHandler.postDelayed(repeatTick, REPEAT_INITIAL_DELAY_MS)
+}
+
+private fun stopRepeat() {
+repeatHandler.removeCallbacks(repeatTick)
+}
 
 override fun onTouchEvent(event: MotionEvent): Boolean {
 when (event.actionMasked) {
 MotionEvent.ACTION_DOWN -> {
 downY = event.y
 flickArmed = false
+repeatFired = false
 isPressed = true
+startRepeat()
 return true
 }
 MotionEvent.ACTION_MOVE -> {
@@ -739,10 +771,11 @@ return true
 }
 MotionEvent.ACTION_UP -> {
 isPressed = false
+stopRepeat()
 hideFlickPreview()
 if (flickArmed && flickAction!= null) {
 flickAction.invoke()
-} else {
+} else if (!repeatFired) {
 performClick()
 tapAction()
 }
@@ -750,6 +783,7 @@ return true
 }
 MotionEvent.ACTION_CANCEL -> {
 isPressed = false
+stopRepeat()
 hideFlickPreview()
 return true
 }
@@ -760,6 +794,11 @@ return super.onTouchEvent(event)
 override fun performClick(): Boolean {
 super.performClick()
 return true
+}
+
+override fun onDetachedFromWindow() {
+stopRepeat()
+super.onDetachedFromWindow()
 }
 }
 
@@ -797,6 +836,8 @@ const val CANDIDATE_BAR_HEIGHT_DP = 56
 const val KEY_HEIGHT_DP = 52
 const val FLICK_THRESHOLD_DP = 24
 const val FLICK_PREVIEW_DP = 56
+const val REPEAT_INITIAL_DELAY_MS = 400L
+const val REPEAT_INTERVAL_MS = 50L
 const val CHIP_ROW_HEIGHT_DP = 44
 const val PALETTE_HEIGHT_DP = 208
 const val KAOMOJI_CHIP_HEIGHT_DP = 48
