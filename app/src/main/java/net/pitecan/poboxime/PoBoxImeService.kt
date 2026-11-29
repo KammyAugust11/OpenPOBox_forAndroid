@@ -8,6 +8,7 @@ import android.graphics.drawable.StateListDrawable
 import android.inputmethodservice.InputMethodService
 import android.os.Handler
 import android.os.Looper
+import android.util.TypedValue
 import android.text.SpannableString
 import android.text.Spanned
 import android.text.style.ForegroundColorSpan
@@ -569,11 +570,13 @@ private fun plainKey(
 label: CharSequence,
 repeatable: Boolean = false,
 function: Boolean = false,
+fitLabel: Boolean = false,
 onLongPress: (() -> Unit)? = null,
 action: () -> Unit
 ): View =
 flickKey(label = label, flickLabel = null, onTap = action,
-repeatable = repeatable, function = function, onLongPress = onLongPress)
+repeatable = repeatable, function = function, fitLabel = fitLabel,
+onLongPress = onLongPress)
 
 /**
 * Navigation row shared by all surfaces: a button for every other
@@ -675,7 +678,7 @@ plainKey(if (englishMode) "A" else "あ", function = true) { cycleInputMode()}
 bottom.addView(plainKey("123", function = true) { showSurface(Surface.NUMPAD)})
 bottom.addView(plainKey("、", function = true) { insertLiteral("、")})
 bottom.addView(
-plainKey("候補", function = true) { toggleExpandedCandidates()}
+plainKey("候補", function = true, fitLabel = true) { toggleExpandedCandidates()}
 .also { candidateExpandKeyView = it}
 )
 bottom.addView(
@@ -687,7 +690,8 @@ bottom.addView(plainKey("◀", repeatable = true, function = true) { onCursorKey
 bottom.addView(plainKey("▶", repeatable = true, function = true) { onCursorKey(left = false)})
 bottom.addView(
 flickKey(label = "確定", flickLabel = "改行",
-onTap = { onSpaceOrCommit()}, onFlick = { onEnterKey()}, function = true)
+onTap = { onSpaceOrCommit()}, onFlick = { onEnterKey()}, function = true,
+fitLabel = true)
 )
 layout.addView(bottom)
 updateModeRowKeys()
@@ -1748,6 +1752,7 @@ onTap: () -> Unit,
 onFlick: (() -> Unit)? = null,
 repeatable: Boolean = false,
 function: Boolean = false,
+fitLabel: Boolean = false,
 onLongPress: (() -> Unit)? = null
 ): FlickKeyButton {
 return FlickKeyButton(flickLabel, onTap, onFlick, repeatable, onLongPress).apply {
@@ -1755,6 +1760,14 @@ text = label
 setAllCaps(false)
 transformationMethod = null
 textSize = 16f
+if (fitLabel) {
+// Two-kanji labels （候補/確定） in a one-eighth-width key
+// wrap to two lines at 16sp and spill out of the key.
+// Keep one line and shrink the text to fit the key.
+maxLines = 1
+setAutoSizeTextTypeUniformWithConfiguration(
+8, 16, 1, TypedValue.COMPLEX_UNIT_SP)
+}
 setTextColor(COLOR_TEXT)
 // Custom key face instead of the stock Button drawing:
 // white rounded rect with a hairline stroke, darker while
