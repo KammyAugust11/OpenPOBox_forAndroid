@@ -547,10 +547,11 @@ private fun plainKey(
 label: CharSequence,
 repeatable: Boolean = false,
 function: Boolean = false,
+onLongPress: (() -> Unit)? = null,
 action: () -> Unit
 ): View =
 flickKey(label = label, flickLabel = null, onTap = action,
-repeatable = repeatable, function = function)
+repeatable = repeatable, function = function, onLongPress = onLongPress)
 
 /**
 * Navigation row shared by all surfaces: a button for every other
@@ -703,7 +704,10 @@ val last = LinearLayout(this).apply {
 orientation = LinearLayout.HORIZONTAL
 gravity = Gravity.CENTER
 }
-last.addView(plainKey("記号", function = true) { showSurface(Surface.SYMBOLS)})
+// 記号 key: tap opens the symbol palette, long-press opens
+// the kaomoji palette (the 顔 key below remains as well).
+last.addView(plainKey("記号", function = true,
+onLongPress = { showSurface(Surface.KAOMOJI)}) { showSurface(Surface.SYMBOLS)})
 last.addView(plainKey("0") { onNumpadDigit('0')})
 last.addView(plainKey("顔", function = true) { showSurface(Surface.KAOMOJI)})
 // The mode key takes the old ABC slot on the numeric pad:
@@ -1711,9 +1715,10 @@ flickLabel: String?,
 onTap: () -> Unit,
 onFlick: (() -> Unit)? = null,
 repeatable: Boolean = false,
-function: Boolean = false
+function: Boolean = false,
+onLongPress: (() -> Unit)? = null
 ): FlickKeyButton {
-return FlickKeyButton(flickLabel, onTap, onFlick, repeatable).apply {
+return FlickKeyButton(flickLabel, onTap, onFlick, repeatable, onLongPress).apply {
 text = label
 setAllCaps(false)
 transformationMethod = null
@@ -1757,12 +1762,35 @@ private inner class FlickKeyButton(
 private val flickLabel: String?,
 private val tapAction: () -> Unit,
 private val flickAction: (() -> Unit)?,
-private val repeatable: Boolean = false
+private val repeatable: Boolean = false,
+private val longPressAction: (() -> Unit)? = null
 ): Button(this@PoBoxImeService) {
 
 private var downY = 0f
 private var flickArmed = false
 private var repeatFired = false
+private var longPressFired = false
+
+// Long-press: fires once after LONG_PRESS_DELAY_MS held, and
+// consumes the touch (the tap action does not run on release).
+private val longPressTick = object: Runnable {
+override fun run() {
+val action = longPressAction?: return
+longPressFired = true
+hideFlickPreview()
+action()
+}
+}
+
+private fun startLongPress() {
+if (longPressAction == null) return
+repeatHandler.removeCallbacks(longPressTick)
+repeatHandler.postDelayed(longPressTick, LONG_PRESS_DELAY_MS)
+}
+
+private fun stopLongPress() {
+repeatHandler.removeCallbacks(longPressTick)
+}
 
 // Key repeat (used by the backspace keys): while the key stays
 // held, the first repeat fires REPEAT_INITIAL_DELAY_MS after the
@@ -1795,8 +1823,10 @@ MotionEvent.ACTION_DOWN -> {
 downY = event.y
 flickArmed = false
 repeatFired = false
+longPressFired = false
 isPressed = true
 startRepeat()
+startLongPress()
 return true
 }
 MotionEvent.ACTION_MOVE -> {
@@ -1811,10 +1841,11 @@ return true
 MotionEvent.ACTION_UP -> {
 isPressed = false
 stopRepeat()
+stopLongPress()
 hideFlickPreview()
 if (flickArmed && flickAction!= null) {
 flickAction.invoke()
-} else if (!repeatFired) {
+} else if (!repeatFired &&!longPressFired) {
 performClick()
 tapAction()
 }
@@ -1823,6 +1854,7 @@ return true
 MotionEvent.ACTION_CANCEL -> {
 isPressed = false
 stopRepeat()
+stopLongPress()
 hideFlickPreview()
 return true
 }
@@ -1837,6 +1869,7 @@ return true
 
 override fun onDetachedFromWindow() {
 stopRepeat()
+stopLongPress()
 super.onDetachedFromWindow()
 }
 }
@@ -1897,6 +1930,7 @@ const val FLICK_THRESHOLD_DP = 24
 const val FLICK_PREVIEW_DP = 56
 const val REPEAT_INITIAL_DELAY_MS = 400L
 const val REPEAT_INTERVAL_MS = 50L
+const val LONG_PRESS_DELAY_MS = 500L
 const val CHIP_ROW_HEIGHT_DP = 44
 const val PALETTE_HEIGHT_DP = 208
 const val EXPANDED_HEIGHT_DP = 264
