@@ -148,27 +148,26 @@ POBOX_INT pobox_regent(POBoxDict *pbdict, POBOX_INT nth,
 	if(dict == NULL) return -1;
 
 	if(nth >= dict->maxentries){
-		// 辞書領域が足りなくなるとエントリを拡張する
-		newsize = ((nth / 100) + 1) * 100;
-
-		// realloc() で良いはずだが...?
-		//
-		d = (DicEntry*)malloc(sizeof(DicEntry) * newsize);
+		// Grow the entry array geometrically (start at 256, then x1.5)
+		// so registration cost stays O(n) instead of O(n^2).
+		newsize = dict->maxentries ? dict->maxentries + dict->maxentries / 2 : 256;
+		while(newsize <= nth){
+			newsize += newsize / 2;
+		}
+#ifdef USEGC
+		d = (DicEntry*)GC_realloc(dict->entry, sizeof(DicEntry) * newsize);
+#else
+		d = (DicEntry*)realloc(dict->entry, sizeof(DicEntry) * newsize);
+#endif
 		if(d == NULL){
 			fprintf(stderr,"Can't alloc dict data space!\n");
 			return -1;
 		}
-		for(i=0;i<dict->nentries;i++){
-			d[i] = dict->entry[i];
-		}
-		for(;i<newsize;i++){
+		for(i=dict->nentries;i<newsize;i++){
 			d[i].word =
 			d[i].pat =
 			d[i].context = (UCHAR*)NULL;
 		}
-#ifndef USEGC
-		free(dict->entry);
-#endif
 		dict->entry = d;
 		dict->maxentries = newsize;
 	}
