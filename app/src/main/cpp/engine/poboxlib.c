@@ -675,9 +675,13 @@ printf("okurigana == pat=[%s]\n",pat);
 					   consonant(s[len-1]) && 
 					   (!kanjipat) &&
 					   (dict->entry[i].word[0] & 0x80)){
-						UCHAR wordbuf[100];
+						UCHAR wordbuf[MAXWORDLEN];
+						if(strlen(dict->entry[i].word) >= sizeof(wordbuf))
+							continue;
 						strcpy(wordbuf,dict->entry[i].word);
 						Roma2Kana(pat+len-1,kana,rktable);
+						if(strlen(wordbuf) + strlen(kana) >= sizeof(wordbuf))
+							continue;
 						strcat(wordbuf,kana);
 						de.word = wordbuf;
 						de.pat = pat;
