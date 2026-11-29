@@ -6,6 +6,7 @@ plugins {
 android {
     namespace = "net.pitecan.poboxime"
     compileSdk = 34
+    ndkVersion = "26.1.10909125"
 
     defaultConfig {
         applicationId = "net.pitecan.poboxime"
