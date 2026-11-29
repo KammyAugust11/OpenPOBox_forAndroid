@@ -551,10 +551,14 @@ layoutParams = LinearLayout.LayoutParams(0, dp(KEY_HEIGHT_DP), 3f)
 )
 bottom.addView(
 flickKey(label = "改行", flickLabel = null, onTap = {
-// Finalise a pending composition first (top candidate in
-// Japanese mode, the raw word in English mode), then break.
+// Finalise a pending composition first, then break.
+// Japanese letter input finalises as raw kana （無変換確定）;
+// English mode and non-letter compositions keep the
+// established behaviour (top candidate / raw text).
 if (composing.isNotEmpty()) {
-if (!englishMode &&!showingContextCandidates && candidates.isNotEmpty()) {
+if (!englishMode && composing.any { it.isLetter()}) {
+commitComposingKana()
+} else if (!englishMode &&!showingContextCandidates && candidates.isNotEmpty()) {
 commitCandidate(0)
 } else {
 finalizeComposingRaw()
@@ -930,6 +934,23 @@ clearComposing()
 }
 
 /**
+* Raw-kana commit: the composing kana is committed exactly as
+* displayed, with no conversion （無変換確定）. Conversion
+* happens only by tapping a candidate chip - the POBox way.
+* The kana becomes the engine context, so tsunagari next-word
+* candidates follow just like after a candidate commit; no
+* learning is registered, because nothing was selected.
+*/
+private fun commitComposingKana() {
+if (composing.isEmpty()) return
+val kana = displayComposing()
+currentInputConnection?.commitText(kana, 1)
+PoBoxEngine.setContext(kana)
+clearComposing()
+showContextCandidates()
+}
+
+/**
 * Inserts literal text (digit, symbol, kaomoji). If a composition
 * is in progress it is finalised first - the POBox way: the top
 * candidate wins; with no candidates the raw reading is committed.
@@ -969,6 +990,11 @@ currentInputConnection?.deleteSurroundingText(1, 0)
 }
 
 private fun onSpaceOrCommit() {
+when {
+englishMode -> {
+// English mode keeps its established behaviour: commit the
+// current word (its top candidate is the word itself), or
+// insert a space when nothing is composing.
 if (!showingContextCandidates && candidates.isNotEmpty()) {
 commitCandidate(0)
 } else if (composing.isNotEmpty()) {
@@ -976,6 +1002,24 @@ currentInputConnection?.commitText(composing.toString(), 1)
 clearComposing()
 } else {
 currentInputConnection?.commitText(" ", 1)
+}
+}
+// Japanese mode with a letter composition: the confirm key
+// commits the composing kana as-is （無変換確定）. Conversion
+// is by candidate chip only.
+composing.isNotEmpty() && composing.any { it.isLetter()} ->
+commitComposingKana()
+// Any other pending composition (e.g. digits): established
+// behaviour - top candidate if there is one, else raw.
+composing.isNotEmpty() -> {
+if (!showingContextCandidates && candidates.isNotEmpty()) {
+commitCandidate(0)
+} else {
+currentInputConnection?.commitText(composing.toString(), 1)
+clearComposing()
+}
+}
+else -> currentInputConnection?.commitText(" ", 1)
 }
 }
 
