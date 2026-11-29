@@ -35,6 +35,66 @@ object PoBoxEngine {
     var searchCount: Long = 0
         private set
 
+    // ---- exact-search pruning (performance) -------------------------
+    //
+    // An engine search costs a full linear scan of both
+    // dictionaries (~35-45 ms on a mid-range phone), and the
+    // auxiliary passes (partial candidates, segmentation spans)
+    // issue many exact searches per keystroke. The readings
+    // index lets those passes skip searches that provably
+    // return nothing but the engine's generated forms: in an
+    // exact search, every candidate whose pattern equals the
+    // queried pattern is either one of the three generated
+    // forms (hiragana / katakana / raw, always added by
+    // search_impl) or a dictionary entry whose reading IS the
+    // pattern (word and context segments both match on the
+    // entry's own pattern; the okurigana segment never runs
+    // in exact mode). So if the pattern is not a reading in
+    // either dictionary, the exact result is exactly the
+    // generated forms, which the caller can synthesise locally
+    // for free. The index therefore only needs the SET of
+    // readings, stored as a sorted array of their Java string
+    // hashes (~195k readings -> ~0.8 MB): a hash collision can
+    // only cause a false positive (an unnecessary real search),
+    // never a false negative.
+    //
+    // Learned entries are covered two ways: the index is built
+    // from the dictionary FILES (the learning dictionary file
+    // included), and readings learned at runtime (register(),
+    // and select(), which learns under the selected candidate's
+    // own pattern) are added to a session set as they happen.
+
+    /** Sorted hashes of every reading in both dictionary files. */
+    @Volatile
+    private var readingsIndex: IntArray? = null
+
+    /** Hashes of readings learned since the index was built. */
+    private val learnedReadingHashes = HashSet<Int>()
+
+    /**
+     * Results of recent exact searches, keyed by pattern. An
+     * exact search's result depends on the dictionaries and on
+     * the engine context, so the cache is dropped whenever
+     * either can change: select(), register(), setContext()
+     * and clearContext() all clear it.
+     */
+    private val exactCache =
+        object : LinkedHashMap<String, List<Pair<String, String>>>(
+            64, 0.75f, true
+        ) {
+            override fun removeEldestEntry(
+                eldest: MutableMap.MutableEntry<
+                    String, List<Pair<String, String>>>
+            ): Boolean = size > EXACT_CACHE_MAX
+        }
+
+    /** Result pairs of the most recent [searchWithPatterns]
+     * call; select() learns under the selected pair's pattern,
+     * mirroring the engine's candspat[selindex]. */
+    private var lastSearchResults: List<Pair<String, String>> = emptyList()
+
+    private const val EXACT_CACHE_MAX = 256
+
     init {
         System.loadLibrary("pobox")
     }
@@ -53,7 +113,135 @@ object PoBoxEngine {
             learnDictFile.absolutePath,
             mainDictFile?.absolutePath
         )
+        if (isInitialized) buildReadingsIndexAsync(learnDictFile, mainDictFile)
         return isInitialized
+    }
+
+    /**
+     * Build the readings index from the dictionary files on a
+     * background thread. Until it is ready, [mayHaveReading]
+     * answers true for everything, so behaviour is unchanged.
+     * The scan works on raw bytes: a reading is the field
+     * before the first TAB of each line, and for the ASCII
+     * bytes readings consist of, the Java string hash can be
+     * accumulated byte by byte without materialising strings.
+     * Any failure leaves the index unbuilt (never prune).
+     */
+    private fun buildReadingsIndexAsync(learnFile: File, mainFile: File?) {
+        val thread = Thread {
+            try {
+                val hashes = HashSet<Int>()
+                for (file in listOfNotNull(mainFile, learnFile)) {
+                    val bytes = file.readBytes()
+                    var lineStart = 0
+                    var i = 0
+                    while (i <= bytes.size) {
+                        if (i == bytes.size || bytes[i] == '\n'.code.toByte()) {
+                            var fieldEnd = lineStart
+                            while (fieldEnd < i &&
+                                bytes[fieldEnd] != '\t'.code.toByte()
+                            ) {
+                                fieldEnd++
+                            }
+                            if (fieldEnd > lineStart) {
+                                var h = 0
+                                for (j in lineStart until fieldEnd) {
+                                    h = 31 * h + (bytes[j].toInt() and 0xFF)
+                                }
+                                hashes.add(h)
+                            }
+                            lineStart = i + 1
+                        }
+                        i++
+                    }
+                }
+                val sorted = hashes.toIntArray()
+                sorted.sort()
+                synchronized(learnedReadingHashes) {
+                    learnedReadingHashes.clear()
+                }
+                readingsIndex = sorted
+            } catch (t: Throwable) {
+                // No index: mayHaveReading stays permissive.
+            }
+        }
+        thread.isDaemon = true
+        thread.name = "pobox-readings-index"
+        thread.start()
+    }
+
+    /**
+     * True when an exact search for [pattern] could return a
+     * dictionary candidate (i.e. [pattern] is, or may be, a
+     * reading in either dictionary). False is a proof that the
+     * exact result is only the generated forms.
+     */
+    fun mayHaveReading(pattern: String): Boolean {
+        val index = readingsIndex ?: return true
+        val h = pattern.hashCode()
+        synchronized(learnedReadingHashes) {
+            if (learnedReadingHashes.contains(h)) return true
+        }
+        return index.binarySearch(h) >= 0
+    }
+
+    /**
+     * Exact search (prefixMode = false) with pruning: when the
+     * readings index proves [pattern] is not a dictionary
+     * reading, the engine's answer is synthesised locally (the
+     * three generated forms, in engine order, deduplicated by
+     * word as the engine dedupes them) instead of paying for a
+     * full dictionary scan. Results are cached per pattern;
+     * see [exactCache] for the invalidation rule.
+     */
+    fun searchExactWithPatterns(
+        pattern: String
+    ): List<Pair<String, String>> {
+        synchronized(exactCache) {
+            exactCache[pattern]?.let { return it }
+        }
+        val result = if (mayHaveReading(pattern)) {
+            searchWithPatterns(pattern, prefixMode = false)
+        } else {
+            generatedForms(pattern)
+        }
+        synchronized(exactCache) { exactCache[pattern] = result }
+        return result
+    }
+
+    /**
+     * The candidates an exact search always starts with, in
+     * engine order: the pattern's hiragana form, its katakana
+     * form (hiragana shifted by +0x60, the A4->A5 lead flip in
+     * the engine), and the raw pattern - each tagged with the
+     * pattern itself, deduplicated by word.
+     */
+    private fun generatedForms(
+        pattern: String
+    ): List<Pair<String, String>> {
+        val hiragana = roma2Kana(pattern)
+        val katakana = StringBuilder(hiragana.length)
+        for (ch in hiragana) {
+            katakana.append(
+                if (ch in 'ぁ'..'ゖ') (ch.code + 0x60).toChar() else ch
+            )
+        }
+        val out = ArrayList<Pair<String, String>>(3)
+        for (word in listOf(hiragana, katakana.toString(), pattern)) {
+            if (out.none { it.first == word }) out.add(word to pattern)
+        }
+        return out
+    }
+
+    private fun noteLearnedReading(pattern: String?) {
+        if (pattern.isNullOrEmpty()) return
+        synchronized(learnedReadingHashes) {
+            learnedReadingHashes.add(pattern.hashCode())
+        }
+    }
+
+    private fun clearExactCache() {
+        synchronized(exactCache) { exactCache.clear() }
     }
 
     /**
@@ -88,6 +276,7 @@ object PoBoxEngine {
             result.add(word to pat)
             i += 2
         }
+        lastSearchResults = result
         return result
     }
 
@@ -100,10 +289,12 @@ object PoBoxEngine {
      */
     fun setContext(text: String) {
         if (isInitialized) nativeSetContext(text.toByteArray(Charsets.UTF_8))
+        clearExactCache()
     }
 
     fun clearContext() {
         if (isInitialized) nativeClearContext()
+        clearExactCache()
     }
 
     /**
@@ -119,7 +310,15 @@ object PoBoxEngine {
      * candidate list, so call this BEFORE the next [search].
      */
     fun select(index: Int) {
-        if (isInitialized) nativeSelect(index)
+        if (!isInitialized) return
+        // The engine learns the selected word under the
+        // candidate's own pattern (candspat[selindex]); record
+        // that reading so the pruning index stays a superset,
+        // and drop the exact cache: learning also moves the
+        // entry to the front of the dictionary.
+        noteLearnedReading(lastSearchResults.getOrNull(index)?.second)
+        nativeSelect(index)
+        clearExactCache()
     }
 
     /**
@@ -142,12 +341,16 @@ object PoBoxEngine {
         // dictionary format), so learned entries decode the same
         // way as bundled ones.
         nativeRegister(word.toByteArray(Charsets.UTF_8), pattern.toByteArray(EUC_JP))
+        noteLearnedReading(pattern)
+        clearExactCache()
     }
 
     fun close() {
         if (!isInitialized) return
         nativeClose()
         isInitialized = false
+        lastSearchResults = emptyList()
+        clearExactCache()
     }
 
     /**

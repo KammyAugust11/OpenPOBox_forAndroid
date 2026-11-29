@@ -2163,7 +2163,7 @@ private fun segmentedCandidates(pattern: String): List<DisplayCandidate> {
 if (directMode || englishMode) return emptyList()
 if (pattern == segCachePattern) return segCacheResult
 val result = Segmenter.segment(pattern, segmentScorer) { span ->
-PoBoxEngine.searchWithPatterns(span, prefixMode = false)
+PoBoxEngine.searchExactWithPatterns(span)
 }.map { sc ->
 DisplayCandidate(
 sc.word,
@@ -2202,7 +2202,7 @@ if (prefixes.isEmpty()) return emptyList()
 val result = mutableListOf<DisplayCandidate>()
 val seen = mutableSetOf<String>()
 for (prefix in prefixes) {
-val res = PoBoxEngine.searchWithPatterns(prefix, prefixMode = false)
+val res = PoBoxEngine.searchExactWithPatterns(prefix)
 for ((w, p) in res) {
 if (p == prefix && w.isNotEmpty() && seen.add(w)) {
 result.add(DisplayCandidate(w, learnPattern = prefix))
