@@ -110,6 +110,14 @@ private var expandedVisible = false
 private var directMode = false
 private lateinit var modeToggle: TextView
 
+/** POBox Touch assist-keyboard modes, cycled from the strip. */
+private enum class AssistMode(val label: String) {
+NORMAL("通常"), WIDE("ワイド"), HIGHLIGHT("ハイライト"), DYNAMIC("ダイナミック")
+}
+private var assistMode = AssistMode.NORMAL
+private lateinit var assistToggle: TextView
+private val letterKeyViews = mutableMapOf<Char, View>()
+
 private lateinit var candidateBar: LinearLayout
 private lateinit var candidateScroll: HorizontalScrollView
 private lateinit var readingLabel: TextView
@@ -137,8 +145,10 @@ private fun dp(value: Int): Int =
 
 override fun onCreate() {
 super.onCreate()
-directMode = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
-.getBoolean(PREF_DIRECT_MODE, false)
+val prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+directMode = prefs.getBoolean(PREF_DIRECT_MODE, false)
+assistMode = AssistMode.values()
+.getOrElse(prefs.getInt(PREF_ASSIST_MODE, 0)) { AssistMode.NORMAL }
 // The learning dictionary must live in writable app-private storage.
 // First run: seed it from assets (assets/learndic, UTF-8 conversion
 // is NOT applied yet - see README "Remaining issues"; the seed is
@@ -234,6 +244,27 @@ setOnClickListener { toggleDirectMode()}
 }
 updateModeToggle()
 strip.addView(modeToggle)
+
+// Assist-keyboard mode cycle button （通常/ワイド/ハイライト/
+// ダイナミック), next to the conversion-mode toggle.
+assistToggle = TextView(this).apply {
+textSize = 11f
+gravity = Gravity.CENTER
+setPadding(dp(8), 0, dp(8), 0)
+layoutParams = LinearLayout.LayoutParams(
+LinearLayout.LayoutParams.WRAP_CONTENT,
+LinearLayout.LayoutParams.MATCH_PARENT
+).apply { setMargins(dp(0), dp(6), dp(6), dp(6))}
+background = GradientDrawable().apply {
+cornerRadius = dp(8).toFloat()
+setColor(COLOR_KEY_BG)
+setStroke(dp(1), COLOR_KEY_STROKE)
+}
+setTextColor(COLOR_TEXT)
+setOnClickListener { cycleAssistMode()}
+}
+updateAssistToggle()
+strip.addView(assistToggle)
 root.addView(strip)
 // Hairline divider between the candidate strip and the keys.
 root.addView(View(this).apply {
@@ -445,18 +476,20 @@ label = keyLabelWithHint(ch.toString(), topDigits[i].toString()),
 flickLabel = topDigits[i].toString(),
 onTap = { onLetter(ch)},
 onFlick = { onDigit(topDigits[i])}
-)
+).also { letterKeyViews[ch] = it}
 })
 val midRow = "asdfghjkl"
 layout.addView(keyRow(rowSize = midRow.length) { i ->
 val ch = midRow[i]
 flickKey(label = ch.toString(), flickLabel = null, onTap = { onLetter(ch)})
+.also { letterKeyViews[ch] = it}
 })
 val bottomRow = "zxcvbnm"
 layout.addView(keyRow(rowSize = bottomRow.length + 1) { i ->
 if (i < bottomRow.length) {
 val ch = bottomRow[i]
 flickKey(label = ch.toString(), flickLabel = null, onTap = { onLetter(ch)})
+.also { letterKeyViews[ch] = it}
 } else {
 flickKey(label = "⌫", flickLabel = null, onTap = { onDelete()}, repeatable = true)
 }
@@ -487,6 +520,7 @@ layoutParams = LinearLayout.LayoutParams(0, dp(KEY_HEIGHT_DP), 1f)
 }
 )
 layout.addView(bottom)
+updateAssistKeys()
 return layout
 }
 
@@ -832,6 +866,7 @@ DisplayCandidate(w, engineIndex = i, pattern = p)
 }
 showingContextCandidates = true
 renderCandidates()
+updateAssistKeys()
 }
 
 // ---- candidate / composing state ------------------------------------
@@ -847,6 +882,86 @@ if (composing.isNotEmpty()) refreshCandidates()
 private fun updateModeToggle() {
 if (::modeToggle.isInitialized) {
 modeToggle.text = if (directMode) "直変" else "予測"
+}
+}
+
+private fun cycleAssistMode() {
+val values = AssistMode.values()
+assistMode = values[(assistMode.ordinal + 1) % values.size]
+getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
+.putInt(PREF_ASSIST_MODE, assistMode.ordinal).apply()
+updateAssistToggle()
+updateAssistKeys()
+}
+
+private fun updateAssistToggle() {
+if (::assistToggle.isInitialized) {
+assistToggle.text = assistMode.label
+}
+}
+
+/**
+* Next characters that can follow the current pattern, derived
+* from the readings of the current engine candidates: a
+* character c is possible when some candidate's reading starts
+* with (pattern + c). Null means "unknown - treat all as
+* possible" (no candidates, or only fuzzy/fallback candidates
+* whose readings do not extend the pattern).
+*/
+private fun possibleNextChars(): Set<Char>? {
+val prefix = composing.toString()
+val next = mutableSetOf<Char>()
+for (dc in candidates) {
+val p = dc.pattern?: continue
+if (p.length > prefix.length && p.startsWith(prefix)) {
+next.add(p[prefix.length])
+}
+}
+return if (next.isEmpty()) null else next
+}
+
+/**
+* Applies the assist-keyboard mode to the QWERTY letter keys:
+* WIDE enlarges the vowels and hides Q (useless for romaji);
+* HIGHLIGHT greys out keys that cannot come next; DYNAMIC
+* additionally hides impossible keys and widens likely vowels.
+*/
+private fun updateAssistKeys() {
+if (letterKeyViews.isEmpty()) return
+val possible = possibleNextChars()
+for ((ch, view) in letterKeyViews) {
+var weight = 1f
+var visibility = View.VISIBLE
+var enabled = true
+var alpha = 1f
+when (assistMode) {
+AssistMode.WIDE -> {
+if (ch == 'q') visibility = View.GONE
+if (ch in "aiueo") weight = 1.7f
+}
+AssistMode.HIGHLIGHT -> {
+if (possible!= null && ch !in possible) {
+enabled = false
+alpha = 0.35f
+}
+}
+AssistMode.DYNAMIC -> {
+if (possible!= null && ch !in possible) {
+visibility = View.GONE
+} else if (ch in "aiueo") {
+weight = 2.0f
+}
+}
+AssistMode.NORMAL -> Unit
+}
+view.visibility = visibility
+view.isEnabled = enabled
+view.alpha = alpha
+val lp = view.layoutParams as LinearLayout.LayoutParams
+if (lp.weight!= weight) {
+lp.weight = weight
+view.layoutParams = lp
+}
 }
 }
 
@@ -883,6 +998,7 @@ if (seen.add(variant)) list.add(DisplayCandidate(variant))
 candidates = list
 }
 renderCandidates()
+updateAssistKeys()
 val display = displayComposing()
 readingLabel.text = display
 currentInputConnection?.setComposingText(display, 1)
@@ -1102,6 +1218,8 @@ repeatHandler.removeCallbacks(repeatTick)
 }
 
 override fun onTouchEvent(event: MotionEvent): Boolean {
+// Disabled keys (assist-keyboard grey-out) swallow touches.
+if (!isEnabled) return true
 when (event.actionMasked) {
 MotionEvent.ACTION_DOWN -> {
 downY = event.y
@@ -1211,6 +1329,7 @@ const val KAOMOJI_ASSET = "kaomoji.txt"
 const val SYMBOL_FILTER_ALL = "すべて"
 const val PREFS_NAME = "pobox_ime"
 const val PREF_DIRECT_MODE = "direct_mode"
+const val PREF_ASSIST_MODE = "assist_mode"
 
 /** Full-width katakana -> half-width (dakuten forms become 2 chars). */
 val HALFWIDTH_KATAKANA: Map<Char, String> = mapOf(
