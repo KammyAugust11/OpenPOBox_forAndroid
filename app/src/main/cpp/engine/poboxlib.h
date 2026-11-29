@@ -93,4 +93,21 @@ void pobox_searchctx_select(PoBoxSearchContext *ctx, POBOX_INT selindex);
 //
 POBOX_INT pobox_search_par(unsigned char *pattern, int nthreads);
 POBOX_INT pobox_search_ctx_par(PoBoxSearchContext *ctx, unsigned char *pattern, int nthreads);
+
+// Write a dictionary back to its file (a read-only dictionary
+// is left alone).  pobox_usedict(NULL) calls this for every
+// dictionary.
+POBOX_INT pobox_save(POBoxDict *dict);
+
+//
+//	Read-only dictionary access for the sentence converter
+//	(pbconv.c).  Dictionary d's entries are numbered in
+//	priority order; its generation changes whenever the entry
+//	array is modified, and entry pointers stay valid until then.
+//
+int pobox_internal_ndicts(void);
+int pobox_internal_nentries(int d);
+int pobox_internal_generation(int d);
+int pobox_internal_entry(int d, int i, const unsigned char **pat,
+	const unsigned char **word, const unsigned char **context);
 #endif

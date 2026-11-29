@@ -267,9 +267,16 @@ Roma2Kana(unsigned char *roma, unsigned char *kana, RomaKana *rktable)
 {
 	RomaKana *rk;
 	int i,len;
-	unsigned char buf[50],*r;
+	unsigned char buf[ROMA2KANA_MAXLEN + 1],*r;
 	int okay = 1;
 
+	/* The input used to be copied into a 50-byte buffer with no
+	 * length check: a reading of 50+ characters overflowed the
+	 * stack.  Longer input is now returned unconverted. */
+	if(StrLen(roma) > ROMA2KANA_MAXLEN){
+		StrCopy(kana,roma);
+		return 0;
+	}
 	StrCopy(buf,roma);
 	for(r=buf;*r;r++){
 		if(IsUpper(*r)) *r = ToLower(*r);

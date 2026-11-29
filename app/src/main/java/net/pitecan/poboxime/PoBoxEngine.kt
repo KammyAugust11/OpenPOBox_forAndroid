@@ -337,6 +337,102 @@ object PoBoxEngine {
     }
 
     /**
+     * One result of [convert]: [word] is the converted text and
+     * [consumed] the number of characters of the romaji passed
+     * to [convert] that it stands for. [whole] is true when it
+     * converts the whole reading, false when it converts only
+     * the first segment (the rest stays in the composition).
+     * [readings] are the readings of its dictionary segments,
+     * i.e. what [convertSelect] will learn.
+     */
+    data class Conversion(
+        val word: String,
+        val whole: Boolean,
+        val consumed: Int,
+        val readings: List<String>
+    )
+
+    /**
+     * Result of [convert]. [leads] is true when the whole
+     * conversions should be shown ahead of the predictive
+     * candidates (the engine judged the conversion a better
+     * answer than any word that merely starts with the input).
+     */
+    data class ConversionResult(
+        val leads: Boolean,
+        val candidates: List<Conversion>
+    )
+
+    private val NO_CONVERSION = ConversionResult(false, emptyList())
+
+    /**
+     * Sentence conversion of the romaji [pattern] (the raw
+     * composition, NOT normalised: the converter works on the
+     * kana the composition displays, and [Conversion.consumed]
+     * counts characters of this very string).
+     *
+     * This is the part POBox itself does not have: the engine
+     * search looks one reading up and offers the words that
+     * start with it, so a reading made of several words
+     * ("kyouhaiitenkidesune") finds nothing. convert() splits
+     * such a reading into dictionary words (engine/pbconv.c)
+     * and returns the best whole conversions, plus every word
+     * that can start the reading so the sentence can also be
+     * committed piece by piece.
+     *
+     * Independent of [searchWithPatterns]: neither invalidates
+     * the other's result, so the two can be called in any
+     * order. A [convertSelect] index refers to the most recent
+     * convert() result.
+     */
+    fun convert(pattern: String): ConversionResult {
+        if (!isInitialized || pattern.isEmpty()) return NO_CONVERSION
+        val raw = nativeConvert(pattern.toByteArray(EUC_JP))
+            ?: return NO_CONVERSION
+        if (raw.isEmpty()) return NO_CONVERSION
+        val leads = String(raw[0], Charsets.US_ASCII) == "1"
+        val list = ArrayList<Conversion>((raw.size - 1) / 4)
+        var i = 1
+        while (i + 3 < raw.size) {
+            val word = String(raw[i], Charsets.UTF_8)
+            val kind = String(raw[i + 1], Charsets.US_ASCII)
+            val consumed =
+                String(raw[i + 2], Charsets.US_ASCII).toIntOrNull() ?: 0
+            val readings = String(raw[i + 3], EUC_JP)
+                .split('\t').filter { it.isNotEmpty() }
+            list.add(Conversion(word, kind == "0", consumed, readings))
+            i += 4
+        }
+        return ConversionResult(leads, list)
+    }
+
+    /**
+     * Notify the engine that candidate [index] of the most
+     * recent [convert] was chosen: its dictionary segments are
+     * learned (each word under its reading, plus the pair
+     * "previous word -> word"), and the next-word context moves
+     * to its last segment. Call it BEFORE the next [convert].
+     * [readings] is the candidate's [Conversion.readings]; the
+     * exact-search pruning index must know every reading the
+     * learning dictionary gains.
+     */
+    fun convertSelect(index: Int, readings: List<String>) {
+        if (!isInitialized) return
+        for (reading in readings) noteLearnedReading(reading)
+        nativeConvertSelect(index)
+        clearExactCache()
+    }
+
+    /**
+     * The candidates the engine generates for [pattern] without
+     * consulting a dictionary (hiragana, katakana, the raw
+     * pattern), as (word, pattern) pairs. Used in place of a
+     * real search where a search cannot find anything.
+     */
+    fun generatedCandidates(pattern: String): List<Pair<String, String>> =
+        generatedForms(normalizePattern(pattern))
+
+    /**
      * Set the next-word prediction context to [text] (used after
      * committing text that did not come from the engine's own
      * candidate list; engine candidates set it automatically in
@@ -401,6 +497,19 @@ object PoBoxEngine {
         clearExactCache()
     }
 
+    /**
+     * Write the learning dictionary to disk if anything was
+     * learned since the last save. The engine used to save it
+     * only in [close], i.e. from the service's onDestroy, which
+     * Android often never calls (the process is just killed) -
+     * so what had been learned was regularly lost. The IME
+     * calls this whenever the keyboard is hidden. Cheap when
+     * nothing changed; the write is atomic (temporary file,
+     * then rename).
+     */
+    fun saveLearning(): Boolean =
+        if (isInitialized) nativeSaveLearning() else false
+
     fun close() {
         if (!isInitialized) return
         nativeClose()
@@ -440,5 +549,8 @@ object PoBoxEngine {
     private external fun nativeRoma2Kana(romaji: ByteArray): ByteArray?
     private external fun nativeSetContext(word: ByteArray)
     private external fun nativeClearContext()
+    private external fun nativeConvert(pattern: ByteArray): Array<ByteArray>?
+    private external fun nativeConvertSelect(index: Int)
+    private external fun nativeSaveLearning(): Boolean
     private external fun nativeClose()
 }
