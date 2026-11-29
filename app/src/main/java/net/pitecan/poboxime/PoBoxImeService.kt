@@ -14,6 +14,7 @@ import android.text.style.ForegroundColorSpan
 import android.text.style.RelativeSizeSpan
 import android.view.GestureDetector
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.inputmethod.EditorInfo
@@ -122,6 +123,16 @@ private val letterKeyViews = mutableMapOf<Char, View>()
 /** English QWERTY mode: letters compose as-is, no conversion. */
 private var englishMode = false
 private var modeKeyView: TextView? = null
+
+/** Bottom-row mode-dependent keys (Touch 6.2 row): the 候補
+* key shows in Japanese mode, the 空白 key in English mode. */
+private var candidateExpandKeyView: View? = null
+private var spaceKeyView: View? = null
+
+/** Form chosen with the 英数カナ key, overriding the kana
+* rendering of the composing text until it changes. */
+private var formOverride: String? = null
+private var formOverrideIndex = -1
 
 private lateinit var candidateBar: LinearLayout
 private lateinit var candidateScroll: HorizontalScrollView
@@ -585,23 +596,47 @@ onFlick = { onDigit(topDigits[i])}
 ).also { letterKeyViews[ch] = it}
 })
 val midRow = "asdfghjkl"
-layout.addView(keyRow(rowSize = midRow.length) { i ->
+layout.addView(keyRow(rowSize = midRow.length + 1) { i ->
+if (i < midRow.length) {
 val ch = midRow[i]
 flickKey(label = ch.toString(), flickLabel = null, onTap = { onLetter(ch)})
 .also { letterKeyViews[ch] = it}
+} else {
+// POBox Touch 6.2: a long-vowel key closes the second
+// row. In the romaji pattern the long vowel is '-'
+// (the dictionary readings use it too: ka-do), and
+// Roma2Kana renders it as ー.
+flickKey(label = "ー", flickLabel = null, onTap = { onLetter('-')})
+.also { letterKeyViews['-'] = it}
+}
 })
 val bottomRow = "zxcvbnm"
-layout.addView(keyRow(rowSize = bottomRow.length + 1) { i ->
-if (i < bottomRow.length) {
-val ch = bottomRow[i]
+layout.addView(keyRow(rowSize = bottomRow.length + 2) { i ->
+when {
+i == 0 ->
+// POBox Touch 6.2: 英数カナ key, function-tinted. It
+// cycles the composing text through its form variants
+// (see onFormCycleKey).
+flickKey(label = "英数カナ", flickLabel = null,
+onTap = { onFormCycleKey()}, function = true)
+i <= bottomRow.length -> {
+val ch = bottomRow[i - 1]
 flickKey(label = ch.toString(), flickLabel = null, onTap = { onLetter(ch)})
 .also { letterKeyViews[ch] = it}
-} else {
-flickKey(label = "⌫", flickLabel = null, onTap = { onDelete()}, repeatable = true)
+}
+else ->
+flickKey(label = "⌫", flickLabel = null, onTap = { onDelete()},
+repeatable = true, function = true)
 }
 })
 
-// Bottom row: surface switches + wide space/commit + enter.
+// Bottom row in POBox Touch 6.2 order, all function-tinted:
+// mode / 123 / 、 / candidates / 。 / cursor-left /
+// cursor-right / confirm. There is no wide space key: the
+// confirm key commits the composing kana as-is （無変換確定）,
+// and in English mode the candidates slot becomes the space
+// key instead (both keys are built; visibility follows the
+// mode). Newline lives on the confirm key's flick-up.
 val bottom = LinearLayout(this).apply {
 orientation = LinearLayout.HORIZONTAL
 gravity = Gravity.CENTER
@@ -609,42 +644,29 @@ gravity = Gravity.CENTER
 // Language mode key (bottom-left): tap toggles Japanese
 // QWERTY <-> English QWERTY; the label shows the current mode.
 bottom.addView(
-plainKey(if (englishMode) "A" else "あ") { toggleEnglishMode()}
+plainKey(if (englishMode) "A" else "あ", function = true) { toggleEnglishMode()}
 // plainKey returns View; the underlying key is a Button.
 .also { modeKeyView = it as TextView}
 )
-bottom.addView(plainKey("123") { showSurface(Surface.NUMPAD)})
-bottom.addView(plainKey("記号") { showSurface(Surface.SYMBOLS)})
-bottom.addView(plainKey("顔") { showSurface(Surface.KAOMOJI)})
+bottom.addView(plainKey("123", function = true) { showSurface(Surface.NUMPAD)})
+bottom.addView(plainKey("、", function = true) { insertLiteral("、")})
 bottom.addView(
-flickKey(label = "空白/確定", flickLabel = null, onTap = { onSpaceOrCommit()})
-.apply {
-layoutParams = LinearLayout.LayoutParams(0, dp(KEY_HEIGHT_DP), 3f)
-.apply { setMargins(dp(2), dp(2), dp(2), dp(2))}
-}
+plainKey("候補", function = true) { toggleExpandedCandidates()}
+.also { candidateExpandKeyView = it}
 )
 bottom.addView(
-flickKey(label = "改行", flickLabel = null, onTap = {
-// Finalise a pending composition first, then break.
-// Japanese letter input finalises as raw kana （無変換確定）;
-// English mode and non-letter compositions keep the
-// established behaviour (top candidate / raw text).
-if (composing.isNotEmpty()) {
-if (!englishMode && composing.any { it.isLetter()}) {
-commitComposingKana()
-} else if (!englishMode &&!showingContextCandidates && candidates.isNotEmpty()) {
-commitCandidate(0)
-} else {
-finalizeComposingRaw()
-}
-}
-currentInputConnection?.commitText("\n", 1)
-}).apply {
-layoutParams = LinearLayout.LayoutParams(0, dp(KEY_HEIGHT_DP), 1f)
-.apply { setMargins(dp(2), dp(2), dp(2), dp(2))}
-}
+plainKey("空白", function = true) { onSpaceOrCommit()}
+.also { spaceKeyView = it}
+)
+bottom.addView(plainKey("。", function = true) { insertLiteral("。")})
+bottom.addView(plainKey("◀", repeatable = true, function = true) { onCursorKey(left = true)})
+bottom.addView(plainKey("▶", repeatable = true, function = true) { onCursorKey(left = false)})
+bottom.addView(
+flickKey(label = "確定", flickLabel = "改行",
+onTap = { onSpaceOrCommit()}, onFlick = { onEnterKey()}, function = true)
 )
 layout.addView(bottom)
+updateModeRowKeys()
 updateAssistKeys()
 return layout
 }
@@ -936,6 +958,8 @@ setOnClickListener { insertLiteral(entry)}
 // ---- input handling -------------------------------------------------
 
 private fun onLetter(ch: Char) {
+formOverride = null
+formOverrideIndex = -1
 composing.append(ch)
 if (englishMode) refreshEnglishComposing() else refreshCandidates()
 }
@@ -957,10 +981,72 @@ englishMode =!englishMode
 getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
 .putBoolean(PREF_ENGLISH_MODE, englishMode).apply()
 modeKeyView?.text = if (englishMode) "A" else "あ"
+updateModeRowKeys()
 candidates = emptyList()
 showingContextCandidates = false
 renderCandidates()
 updateAssistKeys()
+}
+
+/** The 候補 key is Japanese-mode only; English mode swaps
+* that slot to the 空白 key (space is essential there). */
+private fun updateModeRowKeys() {
+candidateExpandKeyView?.visibility = if (englishMode) View.GONE else View.VISIBLE
+spaceKeyView?.visibility = if (englishMode) View.VISIBLE else View.GONE
+}
+
+/** 候補 key: toggle the expanded candidate grid (the same
+* view the candidate strip's flick-down opens). */
+private fun toggleExpandedCandidates() {
+if (expandedVisible) hideExpandedCandidates() else showExpandedCandidates()
+}
+
+/** Cursor keys: move the text cursor in the editor. */
+private fun onCursorKey(left: Boolean) {
+val code = if (left) KeyEvent.KEYCODE_DPAD_LEFT else KeyEvent.KEYCODE_DPAD_RIGHT
+currentInputConnection?.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, code))
+currentInputConnection?.sendKeyEvent(KeyEvent(KeyEvent.ACTION_UP, code))
+}
+
+/**
+* Enter (the confirm key's flick-up): finalise a pending
+* composition first, then break. Japanese letter input
+* finalises as raw kana （無変換確定）; English mode and
+* non-letter compositions keep the established behaviour
+* (top candidate / raw text).
+*/
+private fun onEnterKey() {
+if (composing.isNotEmpty()) {
+if (!englishMode && composing.any { it.isLetter()}) {
+commitComposingKana()
+} else if (!englishMode &&!showingContextCandidates && candidates.isNotEmpty()) {
+commitCandidate(0)
+} else {
+finalizeComposingRaw()
+}
+}
+currentInputConnection?.commitText("\n", 1)
+}
+
+/**
+* 英数カナ key (POBox Touch 6.2, third row left): cycles the
+* composing text through its form variants - hiragana ->
+* full-width katakana -> half-width katakana -> full-width
+* ASCII -> romaji - changing only the displayed form; the
+* conversion candidates stay on the strip, and the confirm
+* key commits the form on display. Typing or deleting
+* returns to the kana form. No-op in English mode and with
+* no composition in progress.
+*/
+private fun onFormCycleKey() {
+if (englishMode || composing.isEmpty()) return
+val variants = formVariants(composing.toString())
+formOverrideIndex =
+if (formOverride == null) 1 % variants.size
+else (formOverrideIndex + 1) % variants.size
+formOverride = variants[formOverrideIndex]
+readingLabel.text = formOverride
+currentInputConnection?.setComposingText(formOverride, 1)
 }
 
 /**
@@ -1044,6 +1130,8 @@ PoBoxEngine.setContext(text)
 
 private fun onDelete() {
 if (composing.isNotEmpty()) {
+formOverride = null
+formOverrideIndex = -1
 composing.deleteCharAt(composing.length - 1)
 when {
 englishMode && composing.isNotEmpty() -> refreshEnglishComposing()
@@ -1238,8 +1326,10 @@ view.layoutParams = lp
 }
 }
 
-/** The composing text as shown: romaji converted to kana progressively. */
-private fun displayComposing(): String = PoBoxEngine.roma2Kana(composing.toString())
+/** The composing text as shown: romaji converted to kana
+* progressively, or the form chosen with the 英数カナ key. */
+private fun displayComposing(): String =
+formOverride?: PoBoxEngine.roma2Kana(composing.toString())
 
 private fun refreshCandidates() {
 // Search on every keystroke: the strip updates incrementally
@@ -1545,6 +1635,8 @@ setOnClickListener { commitCandidate(index)}
 
 private fun clearComposing() {
 composing.setLength(0)
+formOverride = null
+formOverrideIndex = -1
 candidates = emptyList()
 showingContextCandidates = false
 if (::candidateBar.isInitialized) candidateBar.removeAllViews()
