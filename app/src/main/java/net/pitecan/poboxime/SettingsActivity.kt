@@ -210,6 +210,25 @@ class SettingsActivity : Activity() {
             }
         })
 
+        // ---- user dictionary ----
+        layout.addView(TextView(this).apply {
+            text = "ユーザー辞書"
+            textSize = 18f
+            layoutParams = rowParams(pad)
+        })
+        layout.addView(TextView(this).apply {
+            text = "学習した単語の一覧・登録・編集・削除ができます。" +
+                "同梱辞書は対象外です。"
+            layoutParams = rowParams(pad / 2)
+        })
+        layout.addView(Button(this).apply {
+            text = "ユーザー辞書を開く"
+            layoutParams = rowParams(pad / 2)
+            setOnClickListener {
+                startActivity(Intent(this@SettingsActivity, UserDictActivity::class.java))
+            }
+        })
+
         layout.addView(Button(this).apply {
             text = "キーボードを有効にする（Android の設定）"
             layoutParams = rowParams(pad)

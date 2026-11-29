@@ -40,6 +40,10 @@ POBOX_INT pobox_regword(POBoxDict *dict, unsigned char *word,
 // 辞書から単語を削除
 POBOX_INT pobox_delword(POBoxDict *dict, unsigned char *word,
         unsigned char *pattern);
+// 読みと単語の両方が一致するエントリを全て削除(文脈違い含む)。
+// 削除した件数を返す。ユーザー辞書エディタ用。
+POBOX_INT pobox_delpair(POBoxDict *dict, unsigned char *word,
+        unsigned char *pattern);
 // 登録単語数の取得
 POBOX_INT pobox_entries(POBoxDict *dict);
 // n番目の登録単語の取得

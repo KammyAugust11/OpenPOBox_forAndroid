@@ -727,6 +727,52 @@ POBOX_INT pobox_delword(POBoxDict *pbdict, UCHAR *word, UCHAR *pat)
 	return 0;
 }
 
+//
+//	Delete every entry whose word AND pattern both match (all
+//	context variants of the pair), and return how many entries
+//	were removed.  pobox_delword() above cannot do this: it
+//	matches the word alone, so it would also take out the same
+//	word under unrelated readings.  The user-dictionary editor
+//	works in (pattern, word) rows - one row stands for the
+//	plain entry plus every context variant learning added - so
+//	deleting a row must remove exactly those entries, or the
+//	word keeps surfacing as a candidate from a variant the
+//	user never saw.  The generation is bumped when anything
+//	was removed, so the converter index and the save logic
+//	notice the change.
+//
+POBOX_INT pobox_delpair(POBoxDict *pbdict, UCHAR *word, UCHAR *pat)
+{
+	int i,j,removed;
+	Dict *dict;
+
+	if(pbdict->type != POBOXDICT_STANDARD)
+		return -1;
+	dict = findpbdict(pbdict);
+	if(dict == NULL) return -1;
+	if(!(word && *word && pat && *pat)) return -1;
+
+	for(i=j=removed=0;i< dict->nentries;i++){
+		if(strcmp(dict->entry[i].word,word)==0 &&
+		   strcmp(dict->entry[i].pat,pat)==0){
+#ifndef USEGC
+			if(dict->entry[i].word) free(dict->entry[i].word);
+			if(dict->entry[i].pat) free(dict->entry[i].pat);
+			if(dict->entry[i].context) free(dict->entry[i].context);
+#endif
+			removed++;
+			continue;
+		}
+		if(i != j){
+			dict->entry[j] = dict->entry[i];
+		}
+		j++;
+	}
+	dict->nentries = j;
+	if(removed) dict->generation++;
+	return removed;
+}
+
 /////////////////////////////////////////////////////////////////
 //
 //	Read-only dictionary access for the sentence converter
