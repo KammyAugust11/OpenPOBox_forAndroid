@@ -39,7 +39,7 @@ object PoBoxEngine {
     //
     // An engine search costs a full linear scan of both
     // dictionaries (~35-45 ms on a mid-range phone), and the
-    // auxiliary passes (partial candidates, segmentation spans)
+    // auxiliary passes (partial candidates)
     // issue many exact searches per keystroke. The readings
     // index lets those passes skip searches that provably
     // return nothing but the engine's generated forms: in an

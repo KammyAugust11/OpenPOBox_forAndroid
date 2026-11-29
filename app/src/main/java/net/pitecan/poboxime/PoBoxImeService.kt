@@ -100,29 +100,12 @@ val word: String,
 val engineIndex: Int? = null,
 val learnPattern: String? = null,
 /** The candidate's dictionary reading (engine candidates only). */
-val pattern: String? = null,
-/**
-* For a segmentation composite: the (word, reading) pieces
-* it is built from, whose readings concatenate to the
-* searched pattern. Committing registers the composite
-* under that full reading (see learnSelection).
-*/
-val segments: List<Pair<String, String>>? = null
+val pattern: String? = null
 )
 
 private val composing = StringBuilder()
 private var candidates: List<DisplayCandidate> = emptyList()
 
-/** Segmentation scorer and a one-entry result cache (see
-* segmentedCandidates). */
-private val segmentScorer: SegmentScorer = HeuristicSegmentScorer()
-private var segCachePattern: String? = null
-private var segCacheResult: List<DisplayCandidate> = emptyList()
-
-/** Debounced segmentation (see scheduleSegmentation): the
- * pattern a segmentation run is pending for, or null. */
-private var pendingSegPattern: String? = null
-private val segDebounceRunnable = Runnable { runPendingSegmentation() }
 private var currentSurface = Surface.LETTERS
 
 /**
@@ -609,7 +592,6 @@ if (::keyboardContainer.isInitialized) showSurface(Surface.LETTERS)
 
 override fun onFinishInputView(finishingInput: Boolean) {
 hideFlickPreview()
-cancelPendingSegmentation()
 super.onFinishInputView(finishingInput)
 }
 
@@ -1669,24 +1651,8 @@ refreshCandidates()
 * committed without learning.
 */
 private fun learnSelection(dc: DisplayCandidate) {
-// Learning changes the learning dictionary, which can
-// change segmentation span options: drop the cached
-// segmentation so the next refresh recomputes it.
-segCachePattern = null
 when {
 dc.engineIndex!= null -> PoBoxEngine.select(dc.engineIndex)
-dc.segments != null -> {
-// A segmentation composite: register the whole phrase
-// under the pieces' concatenated reading (the searched
-// pattern), so the next exact search on that reading
-// finds it as a dictionary word and it ranks as an
-// exact match. The pieces themselves are already
-// dictionary words and need no registration.
-PoBoxEngine.register(
-dc.word, dc.segments.joinToString("") { it.second }
-)
-PoBoxEngine.setContext(dc.word)
-}
 dc.learnPattern!= null -> {
 PoBoxEngine.register(dc.word, dc.learnPattern)
 PoBoxEngine.setContext(dc.word)
@@ -1932,9 +1898,9 @@ refreshCandidates()
 
 private fun refreshCandidates() {
 // Instrumentation (see PerfStats): the whole refresh is
-// timed, with the main search, the partial candidates and
-// the segmentation pass broken out separately (time and
-// engine-search count each). Recording is aggregate-only
+// timed, with the main search and the partial candidates
+// broken out separately (time and engine-search count
+// each). Recording is aggregate-only
 // unless the refresh is slow, and can never throw into
 // the input path.
 val perfT0 = System.nanoTime()
@@ -1942,8 +1908,6 @@ var perfPatternLen = 0
 var perfMainMs = 0.0
 var perfPartMs = 0.0
 var perfPartSearches = 0
-var perfSegMs = 0.0
-var perfSegSearches = 0
 // Search on every keystroke: the strip updates incrementally
 // and candidates exist before the reading is complete
 // (partial readings, consonant-only input included).
@@ -1959,20 +1923,14 @@ candidates = emptyList()
 // the whole composition.
 val pattern = effectivePattern()
 perfPatternLen = pattern.length
-// Auxiliary searches (partial candidates, segmentation)
-// are gathered FIRST: the main search must run last,
-// because select() indices refer to the engine's most
-// recent search result.
+// Auxiliary searches (partial candidates) are gathered
+// FIRST: the main search must run last, because select()
+// indices refer to the engine's most recent search result.
 val perfSearches0 = PoBoxEngine.searchCount
 val perfPartT0 = System.nanoTime()
 val partials = partialCandidates(pattern)
 perfPartMs = (System.nanoTime() - perfPartT0) / 1_000_000.0
 perfPartSearches = (PoBoxEngine.searchCount - perfSearches0).toInt()
-val perfSearches1 = PoBoxEngine.searchCount
-val perfSegT0 = System.nanoTime()
-val segmented = segmentedOrSchedule(pattern)
-perfSegMs = (System.nanoTime() - perfSegT0) / 1_000_000.0
-perfSegSearches = (PoBoxEngine.searchCount - perfSearches1).toInt()
 val perfMainT0 = System.nanoTime()
 val main = PoBoxEngine.searchWithPatterns(pattern, prefixMode =!directMode)
 perfMainMs = (System.nanoTime() - perfMainT0) / 1_000_000.0
@@ -1985,7 +1943,7 @@ DisplayCandidate(w, engineIndex = i, pattern = p)
 candidates = if (pattern.all { it.isDigit()}) {
 assembleInEngineOrder(mainDc, partials, pattern)
 } else {
-assembleRanked(mainDc, partials, pattern, segmented)
+assembleRanked(mainDc, partials, pattern)
 }
 }
 renderCandidates()
@@ -1993,10 +1951,12 @@ updateAssistKeys()
 val display = displayComposing()
 readingLabel.text = display
 applyComposingText(display)
+// The segMs / segSearches slots stay in PerfStats but
+// are always 0: segmentation was removed.
 PerfStats.recordRefresh(
 (System.nanoTime() - perfT0) / 1_000_000.0,
 perfPatternLen, perfMainMs,
-perfPartMs, perfPartSearches, perfSegMs, perfSegSearches,
+perfPartMs, perfPartSearches, 0.0, 0,
 perfFirstRefresh
 )
 perfFirstRefresh = false
@@ -2041,15 +2001,6 @@ return n
 *    hiragana form leads instead (see the promotion note in
 *    the code: kana-written dictionary words are
 *    indistinguishable from that fallback);
-* 1b. segmentation composites (2-3 dictionary pieces tiling
-*    the whole pattern, see Segmentation.kt) rank right
-*    below the exact group: they convert the whole pattern
-*    but a single dictionary word still wins. Exception: in
-*    the okurigana scenario, when the best segmentation is
-*    a word the main search already produced (the engine's
-*    own composite - 気がする for "kigasuru"), the two agree
-*    and the remaining composites rank below the middle
-*    group instead (see the placement note in the code);
 * 2. remaining dictionary candidates by reading coverage
 *    (how much of the pattern their dictionary reading
 *    matches), longest coverage first, engine order within
@@ -2087,22 +2038,17 @@ return n
 private fun assembleRanked(
 main: List<DisplayCandidate>,
 partials: List<DisplayCandidate>,
-pattern: String,
-segmented: List<DisplayCandidate>
+pattern: String
 ): List<DisplayCandidate> {
 val variants = formVariants(pattern)
 val variantSet = variants.toSet()
 val fallbacks = main.filter { it.word in variantSet}
 val dicts = main.filter { it.word !in variantSet}
 if (dicts.isEmpty()) {
-// No dictionary candidate at all: a segmentation
-// composite is the only real conversion on offer, so
-// it leads, ahead of the kana form fallbacks.
+// No dictionary candidate at all: the kana form
+// fallbacks lead, then the partial candidates.
 val seen = main.map { it.word}.toMutableSet()
 val list = mutableListOf<DisplayCandidate>()
-for (sc in segmented) {
-if (seen.add(sc.word)) list.add(sc)
-}
 list.addAll(fallbacks)
 for (pc in partials) {
 if (seen.add(pc.word)) list.add(pc)
@@ -2149,29 +2095,12 @@ val middle = dicts.filter { it !in exact && it !in demotedGroup}
 val promoted = if (exact.isEmpty() &&
 !(okuriganaScenario && middle.isNotEmpty()))
 fallbacks.firstOrNull { it.word == variants[0]} else null
-// Segmentation placement (see point 1b in the doc): the
-// composites rank below the exact group - except in the
-// okurigana scenario, when the best segmentation is a
-// word the main search already produced: the engine's
-// own composite and the segmenter agree on the answer,
-// so the remaining composites (variants of it the engine
-// did not choose) rank below the middle group instead of
-// above it. Composites duplicating a main candidate are
-// dropped either way.
-val mainWords = main.map { it.word}.toSet()
-val segBest = segmented.firstOrNull()?.word
-val segAfterMiddle = okuriganaScenario && middle.isNotEmpty() &&
-segBest != null && segBest in mainWords
-val segHere = segmented.filter { it.word !in mainWords}
 val list = mutableListOf<DisplayCandidate>()
 list.addAll(exact)
-if (!segAfterMiddle) list.addAll(segHere)
 if (promoted != null) list.add(promoted)
 list.addAll(middle)
-if (segAfterMiddle) list.addAll(segHere)
 list.addAll(fallbacks.filter { it !== promoted})
 val seen = main.map { it.word}.toMutableSet()
-seen.addAll(segHere.map { it.word})
 for (pc in partials) {
 if (seen.add(pc.word)) list.add(pc)
 }
@@ -2204,108 +2133,6 @@ if (head.any { it in 'ぁ'..'ゖ'}) continue
 return j + 1
 }
 return null
-}
-
-/**
-* Segmentation composites for [pattern] (see
-* Segmentation.kt): 2-3 dictionary-verified pieces tiling
-* the whole pattern, for long inputs the word-by-word
-* search cannot convert （無事に言えた for "bujiniieta").
-* With a cursor split active, [pattern] is the head pattern
-* before the cursor, so segmentation works on the head and
-* the commit consumes exactly that head - the split flow
-* needs no special case. Predictive mode only, like
-* partial candidates. Results are cached per pattern:
-* refreshes also happen on cursor moves that leave the
-* pattern unchanged, and the span searches are the most
-* expensive auxiliary work in a refresh.
-*/
-private fun segmentedCandidates(pattern: String): List<DisplayCandidate> {
-if (directMode || englishMode) return emptyList()
-if (pattern == segCachePattern) return segCacheResult
-val result = Segmenter.segment(pattern, segmentScorer) { span ->
-PoBoxEngine.searchExactWithPatterns(span)
-}.map { sc ->
-DisplayCandidate(
-sc.word,
-segments = sc.pieces.map { it.word to it.reading }
-)
-}
-segCachePattern = pattern
-segCacheResult = result
-return result
-}
-
-/**
-* The refresh-time segmentation entry point. Segmentation
-* no longer runs on every keystroke: its span searches were
-* the refresh's most expensive auxiliary work (up to ~1 s on
-* a cache miss at 13-20 characters, measured on-device),
-* while the main and partial candidates are what the user
-* watches while typing. So a refresh only returns the cached
-* composites; on a cache miss it schedules a debounced run
-* (see [scheduleSegmentation]) and presents the main +
-* partial candidates without them for now.
-*/
-private fun segmentedOrSchedule(pattern: String): List<DisplayCandidate> {
-if (directMode || englishMode) {
-cancelPendingSegmentation()
-return emptyList()
-}
-if (pattern == segCachePattern) {
-cancelPendingSegmentation()
-return segCacheResult
-}
-scheduleSegmentation(pattern)
-return emptyList()
-}
-
-/**
-* Schedule the one segmentation run for [pattern] after
-* [SEG_DEBOUNCE_DELAY_MS] without further input. Every
-* refresh reschedules or cancels, so intermediate patterns
-* are never computed: only the pattern the input settles on
-* is segmented, once. 200 ms is past the inter-keystroke
-* interval of continuous typing (so a run cannot fire
-* mid-word and stall a keystroke), yet short enough that
-* the composites appear almost as soon as the user pauses
-* to look at the strip.
-*/
-private fun scheduleSegmentation(pattern: String) {
-if (pattern.length !in
-Segmenter.MIN_PATTERN_LENGTH..Segmenter.MAX_PATTERN_LENGTH ||
-!pattern.all { it.isLetter() }
-) {
-cancelPendingSegmentation()
-return
-}
-pendingSegPattern = pattern
-repeatHandler.removeCallbacks(segDebounceRunnable)
-repeatHandler.postDelayed(segDebounceRunnable, SEG_DEBOUNCE_DELAY_MS)
-}
-
-private fun cancelPendingSegmentation() {
-pendingSegPattern = null
-repeatHandler.removeCallbacks(segDebounceRunnable)
-}
-
-/**
-* The debounced segmentation run. Discards itself when the
-* pattern has moved on (or the composition is gone) since
-* it was scheduled - a stale composite must never merge.
-* Otherwise computes the composites into the cache and
-* re-runs the whole refresh, which assembles them with a
-* fresh main search last, keeping select() indices valid.
-*/
-private fun runPendingSegmentation() {
-val pattern = pendingSegPattern ?: return
-pendingSegPattern = null
-if (composing.isEmpty() || directMode || englishMode) return
-if (effectivePattern() != pattern) return
-if (pattern == segCachePattern) return
-segmentedCandidates(pattern)
-if (composing.isEmpty() || effectivePattern() != pattern) return
-refreshCandidates()
 }
 
 /**
@@ -2419,7 +2246,6 @@ setOnClickListener { it.keyHaptic(); commitCandidate(index)}
 }
 
 private fun clearComposing() {
-cancelPendingSegmentation()
 composing.setLength(0)
 formOverride = null
 formOverrideIndex = -1
@@ -2718,9 +2544,6 @@ const val REPEAT_INITIAL_DELAY_MS = 400L
 const val REPEAT_INTERVAL_MS = 50L
 const val LONG_PRESS_DELAY_MS = 500L
 const val SHIFT_DOUBLE_TAP_MS = 600L
-// Segmentation runs once the input has been quiet for this
-// long (see scheduleSegmentation for the rationale).
-const val SEG_DEBOUNCE_DELAY_MS = 200L
 const val CHIP_ROW_HEIGHT_DP = 44
 const val PALETTE_HEIGHT_DP = 208
 const val EXPANDED_HEIGHT_DP = 264
