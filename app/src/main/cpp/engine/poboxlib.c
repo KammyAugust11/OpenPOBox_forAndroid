@@ -256,6 +256,20 @@ struct Dict {
 	int nentries;		// 辞書のエントリ数
 	int generation;		// bumped on every change to entry[] (see pbconv.c)
 	int maxentries;		// 辞書サイズ。足りなくなるとmalloc()	で増やす
+	//
+	// Performance additions (see "String arena" and "Scan
+	// acceleration" below).  None of them changes what a
+	// search returns.
+	//
+	int arena;		// entry strings live in the arena: never free()d
+	char *arena_cur;	// next free byte of the current arena block
+	size_t arena_left;	// bytes left in the current arena block
+	UCHAR *head;		// 2 bytes per entry: pat[0], pat[1]
+	int headcap;		// entries head[] has room for
+	int *ctxlist;		// numbers of the entries with a context, ascending
+	int nctx, ctxcap;
+	int head_valid;		// head[] / ctxlist[] are usable
+	int head_generation;	// ... and describe this generation
 #ifdef USESARY
 	//
 	// Saryのためのエントリ
@@ -282,6 +296,56 @@ static Dict *findpbdict(POBoxDict *pbdict)
 			return &(dictionaries[i]);
 	}
 	return NULL;
+}
+
+/////////////////////////////////////////////////////////////////
+//
+//	String arena (memory).
+//
+//	Every entry used to cost three malloc()s (word, pattern,
+//	context).  For the bundled dictionary that is ~470,000 tiny
+//	blocks, each carrying the allocator's per-block header and
+//	rounding - about as much again as the text itself.  The
+//	strings of a read-only dictionary are never changed or
+//	freed one by one, so they are packed back to back into
+//	large blocks instead.  A dictionary is marked "arena" when
+//	it is loaded read-only; the free() calls of the deletion
+//	paths skip arena dictionaries.  Packing the strings in file
+//	order also keeps a scan's memory accesses sequential.
+//
+/////////////////////////////////////////////////////////////////
+
+#define ARENA_BLOCK (256 * 1024)
+
+static char *arena_strdup(Dict *dict, const char *s)
+{
+	size_t n = strlen(s) + 1;
+	char *p;
+	if(n > dict->arena_left){
+		size_t block = (n > ARENA_BLOCK ? n : ARENA_BLOCK);
+		/* Plain malloc: the block lives as long as the process
+		 * (dictionaries are never unloaded). */
+		p = (char*)malloc(block);
+		if(p == NULL) return NULL;
+		dict->arena_cur = p;
+		dict->arena_left = block;
+	}
+	p = dict->arena_cur;
+	memcpy(p,s,n);
+	dict->arena_cur += n;
+	dict->arena_left -= n;
+	return p;
+}
+
+/* Free an entry's strings unless they belong to the arena. */
+static void entry_free_strings(Dict *dict, DicEntry *e)
+{
+#ifndef USEGC
+	if(dict->arena) return;
+	if(e->word) free(e->word);
+	if(e->pat) free(e->pat);
+	if(e->context) free(e->context);
+#endif
 }
 
 //
@@ -345,11 +409,23 @@ POBOX_INT pobox_regent(POBoxDict *pbdict, POBOX_INT nth,
 		/* An entry with a NULL word or pattern would crash the
 		 * first strcmp() over the dictionary: on an allocation
 		 * failure the entry is not registered at all. */
-		char *nw = strdup(word), *np = strdup(pat);
-		char *nc = (context ? strdup(context) : NULL);
-		if(nw == NULL || np == NULL || (context && nc == NULL)){
-			free(nw); free(np); free(nc);
-			return -1;
+		char *nw, *np, *nc;
+		if(dict->arena){
+			/* Pattern first: a scan reads the patterns, and
+			 * this keeps them in entry order in memory. */
+			np = arena_strdup(dict,pat);
+			nw = arena_strdup(dict,word);
+			nc = (context ? arena_strdup(dict,context) : NULL);
+			if(nw == NULL || np == NULL || (context && nc == NULL))
+				return -1;
+		}
+		else {
+			nw = strdup(word); np = strdup(pat);
+			nc = (context ? strdup(context) : NULL);
+			if(nw == NULL || np == NULL || (context && nc == NULL)){
+				free(nw); free(np); free(nc);
+				return -1;
+			}
 		}
 		dict->entry[nth].word = nw;
 		dict->entry[nth].pat = np;
@@ -399,11 +475,7 @@ POBOX_INT pobox_delent(POBoxDict *pbdict, POBOX_INT nth)
 
 	if(nth < 0 || nth >= dict->nentries) return -1;
 
-#ifndef USEGC
-	if(dict->entry[nth].word) free(dict->entry[nth].word);
-	if(dict->entry[nth].pat) free(dict->entry[nth].pat);
-	if(dict->entry[nth].context) free(dict->entry[nth].context);
-#endif
+	entry_free_strings(dict,&(dict->entry[nth]));
 	for(i=nth;i<dict->nentries-1;i++){
 		dict->entry[i] = dict->entry[i+1];
 	}
@@ -452,6 +524,23 @@ POBOX_INT pobox_usedict(POBoxDict *pbdict)
 			dict->maxentries = 0;
 			dict->generation = 0;
 			dict->poboxdict = pbdict;
+			/* Read-only dictionaries pack their strings (see
+			 * "String arena").  Decided once, here: the flag
+			 * must not follow later changes of pbdict->readonly,
+			 * or arena strings could reach free(). */
+#ifdef USEGC
+			dict->arena = 0;
+#else
+			dict->arena = (pbdict->readonly ? 1 : 0);
+#endif
+			dict->arena_cur = NULL;
+			dict->arena_left = 0;
+			dict->head = NULL;
+			dict->headcap = 0;
+			dict->ctxlist = NULL;
+			dict->nctx = dict->ctxcap = 0;
+			dict->head_valid = 0;
+			dict->head_generation = 0;
 			f = fopen(pbdict->name,"r");
 			if(f == NULL) return -1;
 			ndictionaries++;
@@ -499,6 +588,21 @@ POBOX_INT pobox_usedict(POBoxDict *pbdict)
 					nwords++;
 			}
 			fclose(f);
+#ifndef USEGC
+			/* The entry array grows by half each time, so after
+			 * the load up to a third of it is unused.  A
+			 * read-only dictionary never grows again: give the
+			 * slack back (about 2 MB for the bundled one). */
+			if(dict->arena && dict->nentries > 0 &&
+			   dict->maxentries > dict->nentries){
+				DicEntry *d = (DicEntry*)realloc(dict->entry,
+					sizeof(DicEntry) * dict->nentries);
+				if(d != NULL){
+					dict->entry = d;
+					dict->maxentries = dict->nentries;
+				}
+			}
+#endif
 		}
 	}
 #ifdef USESARY
@@ -715,9 +819,7 @@ POBOX_INT pobox_delword(POBoxDict *pbdict, UCHAR *word, UCHAR *pat)
 #ifndef USEGC
 		else {
 			if(i != j){
-				if(dict->entry[i].word) free(dict->entry[i].word);
-				if(dict->entry[i].pat) free(dict->entry[i].pat);
-				if(dict->entry[i].context) free(dict->entry[i].context);
+				entry_free_strings(dict,&(dict->entry[i]));
 			}
 		}
 #endif
@@ -755,11 +857,7 @@ POBOX_INT pobox_delpair(POBoxDict *pbdict, UCHAR *word, UCHAR *pat)
 	for(i=j=removed=0;i< dict->nentries;i++){
 		if(strcmp(dict->entry[i].word,word)==0 &&
 		   strcmp(dict->entry[i].pat,pat)==0){
-#ifndef USEGC
-			if(dict->entry[i].word) free(dict->entry[i].word);
-			if(dict->entry[i].pat) free(dict->entry[i].pat);
-			if(dict->entry[i].context) free(dict->entry[i].context);
-#endif
+			entry_free_strings(dict,&(dict->entry[i]));
 			removed++;
 			continue;
 		}
@@ -1042,9 +1140,203 @@ parallel_collect(ScanJob *tmpl, int nthreads, ScanJob *jobs)
 }
 #endif
 
+/////////////////////////////////////////////////////////////////
+//
+//	Scan acceleration (performance).
+//
+//	A search is a handful of passes over every entry of every
+//	dictionary; nearly all entries fail on their first one or
+//	two characters, yet each of them used to cost a call into
+//	the matcher and a visit to its strings.  Two small side
+//	tables per dictionary remove most of that work without
+//	changing which entries match or their order:
+//
+//	head[]     the first two bytes of every entry's pattern, in
+//	           one compact array.  Before a pass, the matcher's
+//	           automaton is run over every possible pair of
+//	           leading bytes; an entry whose pair leaves the
+//	           automaton with no live state cannot match however
+//	           its pattern continues, and is skipped from this
+//	           array alone.  Entries that survive go through
+//	           the unchanged entry_matches().
+//	ctxlist[]  the numbers of the entries that carry a context,
+//	           so the context pass visits those instead of every
+//	           entry (the bundled dictionary has ~100 of them
+//	           among ~235,000).
+//
+//	Both are rebuilt lazily whenever the dictionary's generation
+//	has moved (learning, deletion); if they cannot be built the
+//	passes run the original loops.
+//
+/////////////////////////////////////////////////////////////////
+
+static void
+dict_head_refresh(Dict *dict)
+{
+	int i, n = dict->nentries, nctx = 0;
+	if(dict->head_valid && dict->head_generation == dict->generation)
+		return;
+	dict->head_valid = 0;
+	if(n <= 0) return;
+	if(n > dict->headcap){
+		/* Some room to grow: the learning dictionary gains
+		 * an entry or two per commit. */
+		int cap = (dict->arena ? n : n + 1024);
+		UCHAR *h = (UCHAR*)realloc(dict->head, 2 * (size_t)cap);
+		if(h == NULL) return;
+		dict->head = h;
+		dict->headcap = cap;
+	}
+	for(i=0;i<n;i++){
+		const UCHAR *p = (const UCHAR*)dict->entry[i].pat;
+		dict->head[2*i] = (p ? p[0] : 0);
+		dict->head[2*i+1] = (p && p[0] ? p[1] : 0);
+		if(dict->entry[i].context) nctx++;
+	}
+	if(nctx > dict->ctxcap){
+		int cap = (dict->arena ? nctx : nctx + 1024);
+		int *c = (int*)realloc(dict->ctxlist, sizeof(int) * (size_t)cap);
+		if(c == NULL) return;
+		dict->ctxlist = c;
+		dict->ctxcap = cap;
+	}
+	dict->nctx = 0;
+	for(i=0;i<n && nctx > 0;i++){
+		if(dict->entry[i].context) dict->ctxlist[dict->nctx++] = i;
+	}
+	dict->head_generation = dict->generation;
+	dict->head_valid = 1;
+}
+
+// Byte classes of one asearch pattern: bytes with the same
+// shiftpat mask behave identically, so the leading-pair test
+// only needs one automaton run per pair of classes.
+#define MAXHEADCLS 96
+
+typedef struct {
+	int usable;
+	int ncls;
+	UCHAR cls[ASEARCH_MAXCHAR];
+	UCHAR alive1[MAXHEADCLS];		// live after one byte
+	UCHAR alive2[MAXHEADCLS * MAXHEADCLS];	// live after two bytes
+} HeadFilter;
+
+// One step of the automaton of asearch_match_st() - the same
+// recurrences, all rows.
+static void
+head_step(AsearchBits *r, AsearchBits mask, AsearchBits e)
+{
+	AsearchBits i0 = r[0], i1 = r[1], i2 = r[2], i3 = r[3];
+	i3 = (i3 & e) | ((i3 & mask) >> 1) | (i2 >> 1) | i2;
+	i2 = (i2 & e) | ((i2 & mask) >> 1) | (i1 >> 1) | i1;
+	i1 = (i1 & e) | ((i1 & mask) >> 1) | (i0 >> 1) | i0;
+	i0 = (i0 & e) | ((i0 & mask) >> 1);
+	i1 |= (i0 >> 1);
+	i2 |= (i1 >> 1);
+	i3 |= (i2 >> 1);
+	r[0] = i0; r[1] = i1; r[2] = i2; r[3] = i3;
+}
+
+// Rows 0..m are all a search for m mismatches ever reads, and
+// once they are all zero they stay zero: no match is possible.
+static int
+head_live(const AsearchBits *r, int m)
+{
+	AsearchBits x = r[0];
+	if(m >= 1) x |= r[1];
+	if(m >= 2) x |= r[2];
+	if(m >= 3) x |= r[3];
+	return x != 0;
+}
+
+static void
+head_filter_make(HeadFilter *hf, AsearchState *st)
+{
+	AsearchBits clsmask[MAXHEADCLS];
+	int c, a, b, m = st->mismatch;
+	hf->usable = 0;
+	hf->ncls = 0;
+	if(m < 0 || m > 3) return;
+	for(c=0;c<ASEARCH_MAXCHAR;c++){
+		for(a=0;a<hf->ncls;a++){
+			if(clsmask[a] == st->shiftpat[c]) break;
+		}
+		if(a == hf->ncls){
+			if(hf->ncls >= MAXHEADCLS) return;	// too many: no filter
+			clsmask[hf->ncls++] = st->shiftpat[c];
+		}
+		hf->cls[c] = (UCHAR)a;
+	}
+	for(a=0;a<hf->ncls;a++){
+		AsearchBits r1[4];
+		r1[0] = (AsearchBits)1 << 63; r1[1] = r1[2] = r1[3] = 0;
+		head_step(r1,clsmask[a],st->epsilon);
+		hf->alive1[a] = (UCHAR)head_live(r1,m);
+		for(b=0;b<hf->ncls;b++){
+			AsearchBits r2[4];
+			r2[0] = r1[0]; r2[1] = r1[1]; r2[2] = r1[2]; r2[3] = r1[3];
+			head_step(r2,clsmask[b],st->epsilon);
+			hf->alive2[a * hf->ncls + b] = (UCHAR)head_live(r2,m);
+		}
+	}
+	hf->usable = 1;
+}
+
+// The sequential scan of one segment.  The candidate list it
+// produces is exactly that of the plain loop at its end: the
+// side tables only skip entries entry_matches() would reject.
+static void
+scan_sequential(PoBoxSearchContext *ctx, Dict *dict, ScanJob *job,
+	int segkind, int kanjipat)
+{
+	int i, k;
+	HeadFilter hf;
+
+	dict_head_refresh(dict);
+	if(dict->head_valid && segkind == SEG_CONTEXT){
+		for(k=0;k< dict->nctx;k++){
+			if(ctx->ncands >= MAXCANDS) break;
+			i = dict->ctxlist[k];
+			if(entry_matches(job,&(dict->entry[i])))
+				addcand_ctx(ctx,&(dict->entry[i]));
+		}
+		return;
+	}
+	// The leading-byte test is about the entry's pattern: it
+	// applies when the pass matches on the pattern (SEG_ALL
+	// always does; SEG_WORD unless the query is a kanji one,
+	// which matches on the word instead).
+	if(dict->head_valid && (segkind == SEG_ALL ||
+	   (segkind == SEG_WORD && !kanjipat))){
+		head_filter_make(&hf,&job->astate);
+		if(hf.usable){
+			const UCHAR *h = dict->head;
+			int n = dict->nentries, ncls = hf.ncls;
+			for(i=0;i<n;i++,h+=2){
+				if(segkind != SEG_ALL && ctx->ncands >= MAXCANDS) break;
+				if(h[0] != 0){
+					if(h[1] != 0){
+						if(!hf.alive2[hf.cls[h[0]] * ncls + hf.cls[h[1]]])
+							continue;
+					}
+					else if(!hf.alive1[hf.cls[h[0]]]) continue;
+				}
+				if(entry_matches(job,&(dict->entry[i])))
+					addcand_ctx(ctx,&(dict->entry[i]));
+			}
+			return;
+		}
+	}
+	for(i=0;i< dict->nentries;i++){
+		if(segkind != SEG_ALL && ctx->ncands >= MAXCANDS) break;
+		if(entry_matches(job,&(dict->entry[i])))
+			addcand_ctx(ctx,&(dict->entry[i]));
+	}
+}
+
 // Run one asearch scan segment over dict.  With nthreads <= 1 (or
-// a small dictionary) this is the original sequential loop, which
-// stops as soon as MAXCANDS candidates are collected.
+// a small dictionary) this is the sequential scan, which stops as
+// soon as MAXCANDS candidates are collected.
 static void
 scan_segment(PoBoxSearchContext *ctx, Dict *dict, UCHAR *searchpat,
 	int mismatch, int segkind, int kanjipat, int nthreads)
@@ -1057,11 +1349,7 @@ scan_segment(PoBoxSearchContext *ctx, Dict *dict, UCHAR *searchpat,
 	job.context = ctx->context; job.clen = strlen(ctx->context);
 	job.pat = NULL;
 	if(nthreads <= 1 || dict->nentries < 8192){
-		for(i=0;i< dict->nentries;i++){
-			if(segkind != SEG_ALL && ctx->ncands >= MAXCANDS) break;
-			if(entry_matches(&job,&(dict->entry[i])))
-				addcand_ctx(ctx,&(dict->entry[i]));
-		}
+		scan_sequential(ctx,dict,&job,segkind,kanjipat);
 		return;
 	}
 #ifdef POBOX_PARALLEL
@@ -1109,7 +1397,13 @@ okurigana_segment(PoBoxSearchContext *ctx, Dict *dict, UCHAR *pat,
 {
 	int i;
 	if(nthreads <= 1 || dict->nentries < 8192){
+		/* An entry's pattern must be a prefix of pat to match
+		 * (okurigana_matches), so its first byte must be pat's:
+		 * test that on the compact head[] array first (see
+		 * "Scan acceleration"). */
+		dict_head_refresh(dict);
 		for(i=0;i< dict->nentries;i++){
+			if(dict->head_valid && dict->head[2*i] != pat[0]) continue;
 			if(okurigana_matches(pat,&(dict->entry[i]),kanjipat))
 				okurigana_add(ctx,dict,i,pat,kana);
 		}

@@ -70,6 +70,13 @@ object PoBoxEngine {
     @Volatile
     private var readingsIndex: IntArray? = null
 
+    /** Files the readings index is built from (set by [init]);
+     * the build starts on the first [mayHaveReading] call. */
+    private var indexLearnFile: File? = null
+    private var indexMainFile: File? = null
+    @Volatile
+    private var indexBuildStarted = false
+
     /** Hashes of readings learned since the index was built. */
     private val learnedReadingHashes = HashSet<Int>()
 
@@ -138,7 +145,15 @@ object PoBoxEngine {
             mainDictFile?.absolutePath,
             lexiconFile?.absolutePath
         )
-        if (isInitialized) buildReadingsIndexAsync(learnDictFile, mainDictFile)
+        // The readings index is built on first use (see
+        // mayHaveReading), not here: building it reads both
+        // dictionary files in full (~7 MB) and holds a large
+        // transient hash set, which every IME start paid for
+        // even though nothing on the typing path consults it.
+        if (isInitialized) {
+            indexLearnFile = learnDictFile
+            indexMainFile = mainDictFile
+        }
         return isInitialized
     }
 
@@ -331,7 +346,12 @@ object PoBoxEngine {
     private fun buildReadingsIndexAsync(learnFile: File, mainFile: File?) {
         val thread = Thread {
             try {
-                val hashes = HashSet<Int>()
+                // A growable primitive array instead of a
+                // HashSet<Int>: ~200k boxed entries cost several
+                // MB of transient heap; the sort + dedup below
+                // gives the same sorted set.
+                var hashes = IntArray(1 shl 16)
+                var count = 0
                 for (file in listOfNotNull(mainFile, learnFile)) {
                     val bytes = file.readBytes()
                     var lineStart = 0
@@ -349,15 +369,24 @@ object PoBoxEngine {
                                 for (j in lineStart until fieldEnd) {
                                     h = 31 * h + (bytes[j].toInt() and 0xFF)
                                 }
-                                hashes.add(h)
+                                if (count == hashes.size) {
+                                    hashes = hashes.copyOf(hashes.size * 2)
+                                }
+                                hashes[count++] = h
                             }
                             lineStart = i + 1
                         }
                         i++
                     }
                 }
-                val sorted = hashes.toIntArray()
-                sorted.sort()
+                hashes.sort(0, count)
+                var unique = 0
+                for (k in 0 until count) {
+                    if (unique == 0 || hashes[k] != hashes[unique - 1]) {
+                        hashes[unique++] = hashes[k]
+                    }
+                }
+                val sorted = hashes.copyOf(unique)
                 synchronized(learnedReadingHashes) {
                     learnedReadingHashes.clear()
                 }
@@ -378,7 +407,17 @@ object PoBoxEngine {
      * exact result is only the generated forms.
      */
     fun mayHaveReading(pattern: String): Boolean {
-        val index = readingsIndex ?: return true
+        val index = readingsIndex
+        if (index == null) {
+            // Lazy start of the background build; until it is
+            // ready the answer stays permissive, as before.
+            val learn = indexLearnFile
+            if (!indexBuildStarted && learn != null) {
+                indexBuildStarted = true
+                buildReadingsIndexAsync(learn, indexMainFile)
+            }
+            return true
+        }
         val h = pattern.hashCode()
         synchronized(learnedReadingHashes) {
             if (learnedReadingHashes.contains(h)) return true
@@ -701,9 +740,26 @@ object PoBoxEngine {
      */
     fun roma2Kana(pattern: String): String {
         if (pattern.isEmpty()) return ""
+        // One keystroke converts the same composition several
+        // times (display, form variants, split computation),
+        // each a JNI round trip. The conversion is a pure
+        // function of the pattern, so the last few results are
+        // remembered. Main thread only in practice; synchronized
+        // so a stray caller cannot corrupt the map.
+        synchronized(kanaCache) { kanaCache[pattern]?.let { return it } }
         val raw = nativeRoma2Kana(pattern.toByteArray(EUC_JP)) ?: return pattern
-        return decodeCandidate(raw)
+        val kana = decodeCandidate(raw)
+        synchronized(kanaCache) { kanaCache[pattern] = kana }
+        return kana
     }
+
+    private val kanaCache =
+        object : LinkedHashMap<String, String>(64, 0.75f, true) {
+            override fun removeEldestEntry(
+                eldest: MutableMap.MutableEntry<String, String>
+            ): Boolean = size > KANA_CACHE_MAX
+        }
+    private const val KANA_CACHE_MAX = 128
 
     /** Register [word] with reading [pattern] (romaji) in the learning dict. */
     fun register(word: String, pattern: String) {
