@@ -93,7 +93,8 @@ class SettingsActivity : Activity() {
             layoutParams = rowParams(pad)
         })
         layout.addView(TextView(this).apply {
-            text = "各キーを長押ししたときに入力される文字です。1文字まで、" +
+            text = "各キーを長押ししたときに入力される文字です。最大4文字まで、" +
+                "複数文字を入れると長押しで選択肢が表示されます。" +
                 "空欄にするとそのキーの長押しは無効になります。" +
                 "「'」（アポストロフィ）は変換中は読みの区切りとして働きます（例: itiban'ue → 一番上）。"
             layoutParams = rowParams(pad / 2)
@@ -142,10 +143,10 @@ class SettingsActivity : Activity() {
                         ) {}
                         override fun afterTextChanged(s: Editable?) {
                             val text = s?.toString() ?: ""
-                            // One character at most; a fresh
-                            // keystroke replaces the old value.
-                            val value = if (text.length <= 1) text
-                                else text.substring(text.length - 1)
+                            // Up to four characters; typing
+                            // past the cap drops the oldest.
+                            val value = if (text.length <= 4) text
+                                else text.substring(text.length - 4)
                             if (value != text) {
                                 setText(value)
                                 setSelection(value.length)
@@ -403,7 +404,7 @@ class SettingsActivity : Activity() {
             'q' to "%", 'w' to "\\", 'e' to "|", 'r' to "=", 't' to "[",
             'y' to "]", 'u' to "<", 'i' to ">", 'o' to "{", 'p' to "}",
             'a' to "@", 's' to "#", 'd' to "¥", 'f' to "_", 'g' to "&",
-            'h' to "-", 'j' to "+", 'k' to "(", 'l' to ")",
+            'h' to "-/", 'j' to "+", 'k' to "(", 'l' to ")",
             'z' to "*", 'x' to "\"", 'c' to "'", 'v' to ":", 'b' to ";",
             'n' to "!", 'm' to "?"
         )
