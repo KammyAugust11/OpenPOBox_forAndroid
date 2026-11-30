@@ -115,7 +115,10 @@ val pattern: String? = null,
 val convIndex: Int? = null,
 val convReadings: List<String> = emptyList(),
 val consumedRaw: Int? = null,
-val nextIndex: Int? = null
+val nextIndex: Int? = null,
+/** A punctuation variant for the mark just inserted:
+* committing it replaces that mark (see commitCandidate). */
+val punctVariant: Boolean = false
 )
 
 private val composing = StringBuilder()
@@ -153,6 +156,10 @@ private var activeSplit: CursorSplit? = null
 
 /** True while the strip shows post-commit next-word candidates. */
 private var showingContextCandidates = false
+
+/** True while the strip shows punctuation variants for
+* the mark just inserted (see showPunctVariants). */
+private var showingPunctVariants = false
 
 /**
 * True while the current field asks not to be learned from:
@@ -767,6 +774,7 @@ refreshCandidates(applyToEditor = false)
 // ---- surface switching ----------------------------------------------
 
 private fun showSurface(surface: Surface) {
+dismissPunctVariants()
 val previous = currentSurface
 if (surface!= previous) {
 // A surface switch finalises any pending composition
@@ -955,7 +963,7 @@ onLongPress = { showSurface(Surface.SYMBOLS)},
 longPressLabel = "記号") { showSurface(Surface.NUMPAD)})
 bottom.addView(
 plainKey(if (englishMode) "," else "、", function = true) {
-insertLiteral(if (englishMode) "," else "、")
+onPunctuationKey(if (englishMode) "," else "、")
 }
 .also { commaKeyView = it as TextView}
 )
@@ -976,7 +984,7 @@ plainKey("空白", function = true, fitLabel = true) { onSpaceOrCommit()}
 )
 bottom.addView(
 plainKey(if (englishMode) "." else "。", function = true) {
-insertLiteral(if (englishMode) "." else "。")
+onPunctuationKey(if (englishMode) "." else "。")
 }
 .also { periodKeyView = it as TextView}
 )
@@ -1439,6 +1447,7 @@ modeKeyView?.text = if (englishMode) "A" else "あ"
 updateModeRowKeys()
 candidates = emptyList()
 showingContextCandidates = false
+showingPunctVariants = false
 renderCandidates()
 updateAssistKeys()
 }
@@ -1544,6 +1553,7 @@ updateShiftKey()
 
 /** Cursor keys: move the text cursor in the editor. */
 private fun onCursorKey(left: Boolean) {
+dismissPunctVariants()
 if (!left && composing.isNotEmpty()) {
 val offset = cursorKanaOffset
 if (offset != null && offset >= displayComposing().length) {
@@ -1574,6 +1584,7 @@ currentInputConnection?.sendKeyEvent(KeyEvent(KeyEvent.ACTION_UP, code))
 * is removed.
 */
 private fun onConfirmOrEnterKey() {
+dismissPunctVariants()
 if (composing.isNotEmpty()) onSpaceOrCommit() else sendEnterKey()
 }
 
@@ -1687,6 +1698,39 @@ currentInputConnection?.commitText(text, 1)
 PoBoxEngine.setContext(text)
 }
 
+/** Dismisses the punctuation variants on display, if
+* any: they only make sense while the mark they belong
+* to is the character right before the cursor, so any
+* action that inserts, deletes or moves away ends
+* them. */
+private fun dismissPunctVariants() {
+if (!showingPunctVariants) return
+showingPunctVariants = false
+candidates = emptyList()
+renderCandidates()
+updateAssistKeys()
+}
+
+/**
+* The dedicated punctuation keys (、/。): the mark is
+* inserted like any literal, then its variants are
+* offered in the candidate strip (the Gboard
+* behaviour) - tapping one replaces the mark just
+* inserted. The variants stay until the next key.
+*/
+private fun onPunctuationKey(text: String) {
+insertLiteral(text)
+showPunctVariants(text)
+}
+
+private fun showPunctVariants(mark: String) {
+val variants = PUNCT_VARIANTS[mark]?: return
+candidates = variants.map { DisplayCandidate(it, punctVariant = true) }
+showingPunctVariants = true
+renderCandidates()
+updateAssistKeys()
+}
+
 private fun finalizeComposingRaw() {
 if (composing.isEmpty()) return
 currentInputConnection?.commitText(composing.toString(), 1)
@@ -1738,6 +1782,7 @@ refreshCandidates()
 * candidate wins; with no candidates the raw reading is committed.
 */
 private fun insertLiteral(text: String) {
+dismissPunctVariants()
 if (composing.isNotEmpty()) {
 // The literal follows the composition as typed: the
 // composition is committed in its displayed (kana)
@@ -1832,6 +1877,7 @@ else -> refreshCandidates()
 } else {
 // Deleting already-committed text invalidates the context
 // candidates on display (and the context itself).
+dismissPunctVariants()
 if (showingContextCandidates) {
 candidates = emptyList()
 showingContextCandidates = false
@@ -1844,6 +1890,7 @@ currentInputConnection?.deleteSurroundingText(1, 0)
 }
 
 private fun onSpaceOrCommit() {
+dismissPunctVariants()
 when {
 englishMode -> {
 // English mode keeps its established behaviour: commit the
@@ -1906,6 +1953,19 @@ currentInputConnection?.commitText(" ", 1)
 
 private fun commitCandidate(index: Int) {
 val dc = candidates.getOrNull(index)?: return
+if (dc.punctVariant) {
+// A variant of the punctuation mark just inserted:
+// replace that mark with the chosen one. Nothing is
+// learned; the chosen mark becomes the context.
+currentInputConnection?.deleteSurroundingText(1, 0)
+currentInputConnection?.commitText(dc.word, 1)
+PoBoxEngine.setContext(dc.word)
+showingPunctVariants = false
+candidates = emptyList()
+renderCandidates()
+updateAssistKeys()
+return
+}
 // How much of the romaji pattern this candidate consumes:
 // a conversion candidate says so itself, as a character
 // count of the raw composition (a first-segment candidate
@@ -2241,6 +2301,7 @@ refreshCandidates()
 }
 
 private fun refreshCandidates(applyToEditor: Boolean = true) {
+dismissPunctVariants()
 // Instrumentation (see PerfStats): the whole refresh is
 // timed, with the main search and the partial candidates
 // broken out separately (time and engine-search count
@@ -2622,6 +2683,7 @@ activeSplit = null
 composingStartAbs = -1
 candidates = emptyList()
 showingContextCandidates = false
+showingPunctVariants = false
 if (::candidateBar.isInitialized) candidateBar.removeAllViews()
 if (::readingLabel.isInitialized) readingLabel.text = ""
 updateEnterKey()
@@ -2962,6 +3024,17 @@ val DEFAULT_LONG_PRESS: Map<Char, String> = mapOf(
 'h' to "-", 'j' to "+", 'k' to "(", 'l' to ")",
 'z' to "*", 'x' to "\"", 'c' to "'", 'v' to ":", 'b' to ";",
 'n' to "!", 'm' to "?", '-' to "/"
+)
+
+/**
+* Variants offered in the candidate strip right after a
+* punctuation mark is inserted by its dedicated key
+* (see showPunctVariants): the mark itself first, then
+* the other marks it commonly converts to, Gboard-style.
+*/
+val PUNCT_VARIANTS: Map<String, List<String>> = mapOf(
+"、" to listOf("、", "，", "・", "：", "；", "？", "！", "‥", "…", "．"),
+"。" to listOf("。", "・", "．", "，", "‥", "…", "：", "；", "？", "！")
 )
 
 /** Full-width katakana -> half-width (dakuten forms become 2 chars). */
