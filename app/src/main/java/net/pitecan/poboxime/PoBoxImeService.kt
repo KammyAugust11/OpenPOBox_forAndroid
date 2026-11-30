@@ -1728,16 +1728,18 @@ refreshCandidates()
 */
 private fun insertLiteral(text: String) {
 if (composing.isNotEmpty()) {
-// The literal follows the WHOLE composition, so a
-// cursor split is dropped first: the top candidate
-// committed below must be the whole pattern's.
+// The literal follows the composition as typed: the
+// composition is committed in its displayed (kana)
+// form, never converted. Committing the top candidate
+// here let a digit flick or a long-press symbol
+// silently convert the text - and for short readings
+// the top candidate is a dictionary kanji (to -> 斗）,
+// so typing 1, to, 2 came out as 1斗2. A cursor split
+// is dropped first: the whole composition is what
+// gets committed, in kana.
 clearSplitAndRefresh()
-if (candidates.isNotEmpty()) {
-commitCandidate(0)
-} else {
-currentInputConnection?.commitText(composing.toString(), 1)
+currentInputConnection?.commitText(displayComposing(), 1)
 clearComposing()
-}
 }
 currentInputConnection?.commitText(text, 1)
 PoBoxEngine.setContext(text)
