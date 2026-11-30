@@ -833,6 +833,46 @@ object PoBoxEngine {
     }
 
     /**
+     * Delete a learned pair by its display strings (the
+     * candidate long-press path): the word plus every context
+     * variant learned under [pattern]. The bundled dictionary
+     * is untouched, so the word can still appear - just
+     * without the learned priority. Returns how many raw
+     * entries were removed.
+     */
+    fun deleteLearnedPair(word: String, pattern: String): Int {
+        if (!isInitialized) return -1
+        val removed = nativeDeleteLearnPair(
+            word.toByteArray(EUC_JP), pattern.toByteArray(EUC_JP)
+        )
+        if (removed > 0) clearExactCache()
+        return removed
+    }
+
+    /**
+     * Remove every learned (previous word -> word) pair,
+     * keeping the plain learned words. Returns how many raw
+     * entries were removed.
+     */
+    fun clearPairLearning(): Int {
+        if (!isInitialized) return -1
+        val removed = nativeClearPairs()
+        if (removed > 0) clearExactCache()
+        return removed
+    }
+
+    /**
+     * Remove every entry of the learning dictionary. Returns
+     * how many raw entries were removed.
+     */
+    fun clearAllLearning(): Int {
+        if (!isInitialized) return -1
+        val removed = nativeClearLearning()
+        if (removed > 0) clearExactCache()
+        return removed
+    }
+
+    /**
      * Write the learning dictionary to disk if anything was
      * learned since the last save. The engine used to save it
      * only in [close], i.e. from the service's onDestroy, which
@@ -890,6 +930,8 @@ object PoBoxEngine {
     private external fun nativeRegister(word: ByteArray, pattern: ByteArray)
     private external fun nativeLearnEntries(): Array<ByteArray>?
     private external fun nativeDeleteLearnPair(word: ByteArray, pattern: ByteArray): Int
+    private external fun nativeClearPairs(): Int
+    private external fun nativeClearLearning(): Int
     private external fun nativeRoma2Kana(romaji: ByteArray): ByteArray?
     private external fun nativeSetContext(word: ByteArray)
     private external fun nativeClearContext()

@@ -44,6 +44,10 @@ POBOX_INT pobox_delword(POBoxDict *dict, unsigned char *word,
 // 削除した件数を返す。ユーザー辞書エディタ用。
 POBOX_INT pobox_delpair(POBoxDict *dict, unsigned char *word,
         unsigned char *pattern);
+// 文脈つきエントリ（つながり学習）だけを全て削除し、件数を返す。
+POBOX_INT pobox_clearpairs(POBoxDict *dict);
+// 辞書のエントリを全て削除し、件数を返す（学習の全消去用）。
+POBOX_INT pobox_clearlearn(POBoxDict *dict);
 // 登録単語数の取得
 POBOX_INT pobox_entries(POBoxDict *dict);
 // n番目の登録単語の取得

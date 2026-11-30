@@ -205,6 +205,12 @@ private var expandedVisible = false
 private var directMode = false
 private lateinit var modeToggle: TextView
 
+/** True while the user has paused learning from the strip
+* toggle: selections are not recorded, but the context still
+* advances so next-word candidates keep working. */
+private var learningPaused = false
+private lateinit var learnToggle: TextView
+
 /** POBox Touch assist-keyboard modes, cycled from the strip. */
 private enum class AssistMode(val label: String) {
 NORMAL("通常"), WIDE("ワイド"), HIGHLIGHT("ハイライト"), DYNAMIC("ダイナミック")
@@ -449,6 +455,7 @@ longPressDelayMs = loadLongPressDelayPref()
 PerfStats.attach(getSharedPreferences(PREFS_NAME, MODE_PRIVATE))
 val prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
 directMode = prefs.getBoolean(PREF_DIRECT_MODE, false)
+learningPaused = prefs.getBoolean(PREF_LEARNING_PAUSED, false)
 assistMode = AssistMode.values()
 .getOrElse(prefs.getInt(PREF_ASSIST_MODE, 0)) { AssistMode.NORMAL }
 englishMode = prefs.getBoolean(PREF_ENGLISH_MODE, false)
@@ -577,6 +584,28 @@ setOnClickListener { it.keyHaptic(); cycleAssistMode()}
 }
 updateAssistToggle()
 strip.addView(assistToggle)
+
+// Learning pause toggle: while paused, selections are not
+// recorded. For typing something once - a name, a code -
+// without teaching it to the dictionary.
+learnToggle = TextView(this).apply {
+textSize = 11f
+gravity = Gravity.CENTER
+setPadding(dp(8), 0, dp(8), 0)
+layoutParams = LinearLayout.LayoutParams(
+LinearLayout.LayoutParams.WRAP_CONTENT,
+LinearLayout.LayoutParams.MATCH_PARENT
+).apply { setMargins(dp(0), dp(6), dp(6), dp(6))}
+background = GradientDrawable().apply {
+cornerRadius = dp(8).toFloat()
+setColor(COLOR_KEY_BG)
+setStroke(dp(1), COLOR_KEY_STROKE)
+}
+setTextColor(COLOR_TEXT)
+setOnClickListener { it.keyHaptic(); toggleLearningPaused()}
+}
+updateLearnToggle()
+strip.addView(learnToggle)
 root.addView(strip)
 // Hairline divider between the candidate strip and the keys.
 root.addView(View(this).apply {
@@ -692,6 +721,12 @@ setOnClickListener {
 it.keyHaptic()
 hideExpandedCandidates()
 commitCandidate(index)
+}
+setOnLongClickListener {
+it.keyHaptic()
+val done = deleteCandidateLearning(index)
+if (done) renderExpandedCandidates()
+done
 }
 })
 }
@@ -2043,6 +2078,13 @@ if (privateInput) {
 PoBoxEngine.clearContext()
 return
 }
+if (learningPaused) {
+// Paused from the strip toggle: record nothing, but
+// still advance the context so next-word candidates
+// keep working from what was learned earlier.
+PoBoxEngine.setContext(dc.word)
+return
+}
 when {
 dc.nextIndex != null -> PoBoxEngine.nextSelect(dc.nextIndex)
 dc.engineIndex!= null -> PoBoxEngine.select(dc.engineIndex)
@@ -2054,6 +2096,26 @@ PoBoxEngine.setContext(dc.word)
 }
 else -> PoBoxEngine.setContext(dc.word)
 }
+}
+
+/**
+* Long-press on a candidate: forget that word's learning -
+* the plain entry and every context variant under its
+* reading - so learning stops boosting it. The bundled
+* dictionary is untouched: the word can still appear, just
+* without the learned priority. Only candidates carrying a
+* reading can be forgotten this way. Returns true when
+* something was actually removed.
+*/
+private fun deleteCandidateLearning(index: Int): Boolean {
+if (composing.isEmpty()) return false
+val dc = candidates.getOrNull(index)?: return false
+val reading = dc.pattern?: dc.learnPattern?: return false
+val removed = PoBoxEngine.deleteLearnedPair(dc.word, reading)
+if (removed <= 0) return false
+PoBoxEngine.saveLearning()
+refreshCandidates()
+return true
 }
 
 /**
@@ -2098,6 +2160,19 @@ if (composing.isNotEmpty() &&!englishMode) refreshCandidates()
 private fun updateModeToggle() {
 if (::modeToggle.isInitialized) {
 modeToggle.text = if (directMode) "直変" else "予測"
+}
+}
+
+private fun toggleLearningPaused() {
+learningPaused =!learningPaused
+getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
+.putBoolean(PREF_LEARNING_PAUSED, learningPaused).apply()
+updateLearnToggle()
+}
+
+private fun updateLearnToggle() {
+if (::learnToggle.isInitialized) {
+learnToggle.text = if (learningPaused) "学習オフ" else "学習オン"
 }
 }
 
@@ -2694,6 +2769,11 @@ setOnClickListener {
 val index = it.tag as? Int ?: return@setOnClickListener
 it.keyHaptic(); commitCandidate(index)
 }
+setOnLongClickListener {
+val index = it.tag as? Int ?: return@setOnLongClickListener false
+it.keyHaptic()
+deleteCandidateLearning(index)
+}
 }
 }
 
@@ -3017,6 +3097,7 @@ const val KAOMOJI_ASSET = "kaomoji.txt"
 const val SYMBOL_FILTER_ALL = "すべて"
 const val PREFS_NAME = "pobox_ime"
 const val PREF_DIRECT_MODE = "direct_mode"
+const val PREF_LEARNING_PAUSED = "learning_paused"
 const val PREF_ASSIST_MODE = "assist_mode"
 const val PREF_DYNAMIC_ENABLED = "dynamic_enabled"
 const val PREF_ENGLISH_MODE = "english_mode"
