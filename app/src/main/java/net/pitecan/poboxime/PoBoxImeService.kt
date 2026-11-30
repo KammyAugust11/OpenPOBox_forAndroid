@@ -1533,6 +1533,18 @@ updateShiftKey()
 
 /** Cursor keys: move the text cursor in the editor. */
 private fun onCursorKey(left: Boolean) {
+if (!left && composing.isNotEmpty()) {
+val offset = cursorKanaOffset
+if (offset != null && offset >= displayComposing().length) {
+// The cursor is already at the composition's end.
+// One more step right leaves the composing region,
+// and editors (WebView-based ones in particular)
+// commit the composition when the selection exits
+// it - so a long-press repeat would silently fix
+// the text mid-composition. Stop at the boundary.
+return
+}
+}
 val code = if (left) KeyEvent.KEYCODE_DPAD_LEFT else KeyEvent.KEYCODE_DPAD_RIGHT
 currentInputConnection?.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, code))
 currentInputConnection?.sendKeyEvent(KeyEvent(KeyEvent.ACTION_UP, code))
