@@ -234,6 +234,14 @@ class SettingsActivity : Activity() {
         })
 
         layout.addView(Button(this).apply {
+            text = "謝辞"
+            layoutParams = rowParams(pad / 2)
+            setOnClickListener {
+                startActivity(Intent(this@SettingsActivity, CreditsActivity::class.java))
+            }
+        })
+
+        layout.addView(Button(this).apply {
             text = "キーボードを有効にする（Android の設定）"
             layoutParams = rowParams(pad)
             setOnClickListener {
