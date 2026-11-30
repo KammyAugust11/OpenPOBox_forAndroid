@@ -1410,7 +1410,7 @@ if (tail.startsWith("'")) tail = tail.substring(1)
 // mora boundary, not an n just typed here) keeps it: a
 // vowel / y / n inserted after it would re-read it
 // (はん + yo -> はにょ).
-if (!anchored && head.endsWith('n') && !head.endsWith("nn") &&
+if (!anchored && PoBoxEngine.isPendingN(head) &&
 PoBoxEngine.roma2KanaFinal(head).endsWith('ん') &&
 ch in "aiueoyn") {
 head += "'"
@@ -1938,57 +1938,28 @@ PoBoxEngine.setContext(text)
 */
 private fun deleteAtCursor(): Boolean {
 if (englishMode || formOverride!= null) return false
-// Right after a mid-composition letter that is still
-// pending romaji (the c of "cho"), backspace takes that
-// letter back - the mora rule below would remove it
-// together with the kana after it (fix68).
-anchoredSplit()?.let { a ->
-val head = a.headPattern
-val headKana = PoBoxEngine.roma2Kana(head)
-if (headKana.lastOrNull()?.let { it in 'a'..'z' } == true) {
-var newHead = head.dropLast(1)
-var tail = composing.substring(head.length)
-if (tail.startsWith("'")) tail = tail.substring(1)
-if (newHead.endsWith("'")) newHead = newHead.dropLast(1)
-val sep = if (tail.isNotEmpty() &&
-PoBoxEngine.roma2KanaFinal(newHead + tail) !=
-PoBoxEngine.roma2KanaFinal(newHead) +
-PoBoxEngine.roma2KanaFinal(tail)) "'" else ""
-composing.setLength(0)
-composing.append(newHead).append(sep).append(tail)
-val k = PoBoxEngine.roma2Kana(newHead).length
-cursorKanaOffset = k
-insertAnchor = if (newHead.isEmpty()) null
-else InsertAnchor(composing.toString(), newHead.length, k)
-refreshCandidates()
-return true
-}
-}
 val offset = cursorKanaOffset?: return false
 val pattern = composing.toString()
 if (pattern.none { it.isLetter()}) return false
 val kana = PoBoxEngine.roma2Kana(pattern)
 if (offset <= 0 || offset >= kana.length) return false
 val bounds = moraBoundaries(pattern, kana)
-val i = bounds.indexOfLast { it.second <= offset}
-val newPattern: String
-val newOffset: Int
-if (bounds[i].second == offset) {
-// Cursor on a mora boundary: remove the mora
-// that ends there.
-val prev = bounds[i - 1]
-newPattern = pattern.substring(0, prev.first) +
-pattern.substring(bounds[i].first)
-newOffset = prev.second
-} else {
-// Cursor inside a mora: remove that mora.
-val next = bounds[i + 1]
-newPattern = pattern.substring(0, bounds[i].first) +
-pattern.substring(next.first)
-newOffset = bounds[i].second
-}
+// The unit before the cursor - or, with the cursor inside
+// a unit (between the two kana of きゃ), that unit - is
+// removed (fix69). Units are the spans between boundaries;
+// zero-width separators belong to neither side. The two
+// remaining sides are re-joined so they cannot fuse, and
+// separators that stopped mattering are cleaned up.
+val start = bounds.last { it.second < offset }
+val end = bounds.firstOrNull { it.second == offset } ?: bounds.first { it.second > offset }
+val newPattern = dropRedundantSeparators(joinRomaji(
+pattern.substring(0, start.first),
+pattern.substring(end.first).trimStart('\'')
+))
+val newOffset = start.second
 composing.setLength(0)
 composing.append(newPattern)
+insertAnchor = null
 cursorKanaOffset = newOffset
 refreshCandidates()
 if (newOffset == 0 && newPattern.isNotEmpty() &&
@@ -2016,16 +1987,14 @@ val pattern = composing.toString()
 if (pattern.any { it.isLetter()}) {
 val kana = PoBoxEngine.roma2Kana(pattern)
 val bounds = moraBoundaries(pattern, kana)
-// The final boundary always sits at the pattern end;
-// the one before it starts the last displayed unit -
-// a whole mora, or the unconverted romaji tail when
-// the pattern ends mid-mora.
-if (bounds.size >= 2) {
-val start = bounds[bounds.size - 2].first
-if (start < pattern.length) {
-composing.deleteRange(start, pattern.length)
+// The last boundary before the final kana starts the
+// last displayed unit - a whole mora, a ん, or a raw
+// letter (fix69). Separators have no width: a boundary
+// sitting at the same kana offset as the end is skipped.
+val start = bounds.lastOrNull { it.second < kana.length }
+if (start != null && kana.isNotEmpty()) {
+composing.deleteRange(start.first, pattern.length)
 return
-}
 }
 }
 composing.deleteCharAt(composing.length - 1)
@@ -2409,8 +2378,53 @@ view.layoutParams = lp
 
 /** The composing text as shown: romaji converted to kana
 * progressively, or the form chosen with the 英数カナ key. */
-private fun displayComposing(): String =
-formOverride?: PoBoxEngine.roma2Kana(composing.toString())
+private fun displayComposing(): String {
+formOverride?.let { return it }
+val display = PoBoxEngine.roma2Kana(composing.toString())
+// An n just inserted in the middle is undecided, exactly
+// like one typed at the end: it shows as n until the next
+// keystroke settles it (fix69). The kana offset is the
+// same either way (n and ん are one character each).
+val a = anchoredSplit() ?: return display
+val i = a.headKanaLength - 1
+if (PoBoxEngine.isPendingN(a.headPattern) && i in display.indices &&
+display[i] == 'ん' &&
+PoBoxEngine.roma2KanaFinal(a.headPattern).endsWith('ん')) {
+return display.substring(0, i) + "n" + display.substring(i + 1)
+}
+return display
+}
+
+/** [a] + [b] as one pattern, with a separator between them
+* where the romaji would otherwise read across the junction
+* (ka|n + o, ta|k + wa, ...) - each side keeps the kana it
+* had (fix69). */
+private fun joinRomaji(a: String, b: String): String {
+if (a.isEmpty() || b.isEmpty()) return a + b
+val fused = PoBoxEngine.roma2KanaFinal(a + b)
+val apart = PoBoxEngine.roma2KanaFinal(a) +
+PoBoxEngine.roma2KanaFinal(b)
+return if (fused != apart) "$a'$b" else a + b
+}
+
+/** Drops separators that no longer change the conversion
+* (left over after a mid-composition deletion). A separator
+* at the very end is kept: it is the user's n' before a
+* vowel still to come. */
+private fun dropRedundantSeparators(pattern: String): String {
+var s = pattern
+var i = s.indexOf('\'')
+while (i >= 0 && i < s.length - 1) {
+val t = s.removeRange(i, i + 1)
+if (PoBoxEngine.roma2KanaFinal(t) == PoBoxEngine.roma2KanaFinal(s)) {
+s = t
+i = s.indexOf('\'', i)
+} else {
+i = s.indexOf('\'', i + 1)
+}
+}
+return s
+}
 
 /** The pattern the candidate search runs on: the head
 * pattern before the cursor while a cursor split is
@@ -2420,32 +2434,29 @@ activeSplit?.headPattern?: composing.toString()
 
 /**
 * Mora boundaries of [pattern] as (romaji length, kana
-* length) pairs in increasing order. A prefix of the
-* pattern is a boundary when Roma2Kana converts it
-* completely (nothing left in romaji) AND the result is a
-* prefix of the full conversion - the second condition
-* rejects end-of-input quirks of the conversion (the
-* "kanni" rule) at positions where the whole string
-* converts differently. Always contains (0, 0) and the
-* full-length pair.
+* length) pairs in increasing order. A position is a
+* boundary when the two sides convert independently to
+* the whole (fix69): the final conversion of the prefix
+* plus the final conversion of the rest equals the final
+* conversion of the pattern. This makes every displayed
+* unit a unit here too - a whole mora, a ん before a
+* consonant, and a raw letter still waiting for its vowel
+* (the k of か k き). Not a boundary: inside a digraph
+* (ky|a), inside nn + vowel (kun|n|iku), or between an n
+* and the vowel it reads with (ka|n|ai). The old rule
+* (no romaji left in the prefix conversion) fused a raw
+* letter with the kana after it, so one backspace removed
+* both. Always contains (0, 0) and the full-length pair.
 */
 private fun moraBoundaries(
 pattern: String, kana: String
 ): List<Pair<Int, Int>> {
 val bounds = mutableListOf(0 to 0)
+val whole = PoBoxEngine.roma2KanaFinal(pattern)
 for (len in 1 until pattern.length) {
-val prefix = pattern.substring(0, len)
-// The FINAL conversion (fix68): with the display form a
-// prefix ending in a single n reads "...n" (fix66), which
-// the latin test below rejected - every ん before a
-// consonant lost its boundary (sanzi: backspace removed
-// んじ whole; the cursor could not split after ん). Whether
-// that n really is ん is settled by the startsWith test
-// against the whole conversion below.
-val converted = PoBoxEngine.roma2KanaFinal(prefix)
-if (converted == prefix) continue
-if (converted.any { it in 'a'..'z' || it in 'A'..'Z'}) continue
-if (!kana.startsWith(converted)) continue
+val converted = PoBoxEngine.roma2KanaFinal(pattern.substring(0, len))
+val rest = PoBoxEngine.roma2KanaFinal(pattern.substring(len))
+if (converted + rest != whole) continue
 bounds.add(len to converted.length)
 }
 bounds.add(pattern.length to kana.length)
@@ -2474,18 +2485,11 @@ val hiragana = PoBoxEngine.roma2Kana(pattern)
 if (displayComposing().length!= hiragana.length) return null
 if (offset >= hiragana.length) return null
 anchoredSplit()?.let { return it }
-// Of the boundaries at or before the cursor, take the
-// last one where head and tail convert independently to
-// the whole: inside "nn" + vowel (kun|n|iku) two
-// boundaries share a kana offset, and the later one
-// would leave the tail's に without its n.
-val whole = PoBoxEngine.roma2KanaFinal(pattern)
+// The last boundary at or before the cursor (boundaries
+// are the points where head and tail convert
+// independently - see moraBoundaries).
 val boundary = moraBoundaries(pattern, hiragana)
-.lastOrNull {
-it.second <= offset &&
-PoBoxEngine.roma2KanaFinal(pattern.substring(0, it.first)) +
-PoBoxEngine.roma2KanaFinal(pattern.substring(it.first)) == whole
-}?: return null
+.lastOrNull { it.second <= offset } ?: return null
 if (boundary.first == 0 || boundary.first == pattern.length) {
 return null
 }

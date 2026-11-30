@@ -757,10 +757,15 @@ object PoBoxEngine {
         // so a stray caller cannot corrupt the map.
         synchronized(kanaCache) { kanaCache[pattern]?.let { return it } }
         val raw = nativeRoma2Kana(pattern.toByteArray(EUC_JP)) ?: return pattern
-        val kana = decodeCandidate(raw)
-        val adjusted = if (pattern.endsWith('n') && !pattern.endsWith("nn") &&
-            kana.endsWith('ん')
-        ) kana.dropLast(1) + "n" else kana
+        // The apostrophe is a pure separator (n'a, and the
+        // mid-composition separator of fix69): it never shows.
+        val kana = decodeCandidate(raw).replace("'", "")
+        // A trailing n is undecided when the run of n's it
+        // ends with has odd length (fix69): kan -> かn,
+        // kann -> かん, kannn -> かんn. The old test (ends in
+        // n but not nn) resolved the third n of kannn to ん.
+        val adjusted = if (isPendingN(pattern) && kana.endsWith('ん'))
+            kana.dropLast(1) + "n" else kana
         synchronized(kanaCache) { kanaCache[pattern] = adjusted }
         return adjusted
     }
@@ -778,10 +783,18 @@ object PoBoxEngine {
         if (pattern.isEmpty()) return ""
         synchronized(kanaFinalCache) { kanaFinalCache[pattern]?.let { return it } }
         val raw = nativeRoma2Kana(pattern.toByteArray(EUC_JP)) ?: return pattern
-        val kana = decodeCandidate(raw)
+        // Separators never reach the editor (fix69).
+        val kana = decodeCandidate(raw).replace("'", "")
         synchronized(kanaFinalCache) { kanaFinalCache[pattern] = kana }
         return kana
     }
+
+    /** Whether the last n of [pattern] is still undecided:
+     * the run of n's at its end has odd length (n, kan,
+     * kannn), so the next keystroke may still make it a
+     * na-row syllable. */
+    fun isPendingN(pattern: String): Boolean =
+        (pattern.length - pattern.trimEnd('n').length) % 2 == 1
 
     private val kanaFinalCache =
         object : LinkedHashMap<String, String>(64, 0.75f, true) {
