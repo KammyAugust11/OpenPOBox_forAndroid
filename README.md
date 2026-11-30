@@ -5,7 +5,7 @@ Android の IME として動かすためのプロジェクト。GitHub Actions �
 APK をビルドしており、作者が実機で日常使用している。
 
 - 最新 APK（ログイン不要で取得可能）:
-https://github.com/KammyAugust11/OpenPOBox-Android/releases/download/latest-apk/app-debug.apk
+https://github.com/KammyAugust11/OpenPOBox_forAndroid/releases/download/latest-apk/app-debug.apk
 - 設計方針: 原典 POBox からの差分は、原典由来・POBox Touch 由来・
 POBox Plus 由来のいずれかに分類できるものだけを入れる。加えて、
 現代の Android の作法に合わせるためのモダナイズ（ダークモード、
