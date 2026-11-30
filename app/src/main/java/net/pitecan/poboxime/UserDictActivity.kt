@@ -114,6 +114,27 @@ class UserDictActivity : Activity() {
         }
         layout.addView(addButton)
 
+        // ---- learning management ----
+        val manageRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = rowParams(pad / 2)
+        }
+        manageRow.addView(Button(this).apply {
+            text = "つながり学習を削除"
+            layoutParams = LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f
+            )
+            setOnClickListener { confirmClearPairs() }
+        })
+        manageRow.addView(Button(this).apply {
+            text = "学習をすべて削除"
+            layoutParams = LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f
+            )
+            setOnClickListener { confirmClearAll() }
+        })
+        layout.addView(manageRow)
+
         // ---- filter + list ----
         filterInput = EditText(this).apply {
             hint = "絞り込み（読み・単語）"
@@ -184,6 +205,47 @@ class UserDictActivity : Activity() {
     private fun reload() {
         allRows = buildRows()
         applyFilter()
+    }
+
+    /** Clear only the connection learning (the learned
+     * previous-word -> word pairs); plain learned words stay. */
+    private fun confirmClearPairs() {
+        if (!ready) return
+        AlertDialog.Builder(this)
+            .setMessage("つながり学習（前に選んだ単語との組み合わせ）だけを削除します。単語の学習は残ります。")
+            .setPositiveButton("削除") { _, _ ->
+                val removed = PoBoxEngine.clearPairLearning()
+                if (removed >= 0) {
+                    PoBoxEngine.saveLearning()
+                    reload()
+                    Toast.makeText(
+                        this, "つながり学習を${removed}件削除しました",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
+            .setNegativeButton("キャンセル", null)
+            .show()
+    }
+
+    /** Clear the whole learning dictionary. */
+    private fun confirmClearAll() {
+        if (!ready) return
+        AlertDialog.Builder(this)
+            .setMessage("学習した単語とつながり学習をすべて削除します。同梱辞書には影響しません。")
+            .setPositiveButton("すべて削除") { _, _ ->
+                val removed = PoBoxEngine.clearAllLearning()
+                if (removed >= 0) {
+                    PoBoxEngine.saveLearning()
+                    reload()
+                    Toast.makeText(
+                        this, "学習を${removed}件削除しました",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
+            .setNegativeButton("キャンセル", null)
+            .show()
     }
 
     private fun applyFilter() {

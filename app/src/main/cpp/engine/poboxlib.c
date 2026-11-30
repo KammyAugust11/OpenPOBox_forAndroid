@@ -871,6 +871,64 @@ POBOX_INT pobox_delpair(POBoxDict *pbdict, UCHAR *word, UCHAR *pat)
 	return removed;
 }
 
+//
+//	Delete every entry that carries a context - the learned
+//	(previous word -> word) pairs the converter's next-word
+//	candidates come from - and return how many were
+//	removed.  The plain learned words stay.  Backs the
+//	"clear connection learning" action in the
+//	user-dictionary editor.
+//
+POBOX_INT pobox_clearpairs(POBoxDict *pbdict)
+{
+	int i,j,removed;
+	Dict *dict;
+
+	if(pbdict->type != POBOXDICT_STANDARD)
+		return -1;
+	dict = findpbdict(pbdict);
+	if(dict == NULL) return -1;
+
+	for(i=j=removed=0;i<dict->nentries;i++){
+		if(dict->entry[i].context && *dict->entry[i].context){
+			entry_free_strings(dict,&(dict->entry[i]));
+			removed++;
+			continue;
+		}
+		if(i != j){
+			dict->entry[j] = dict->entry[i];
+		}
+		j++;
+	}
+	dict->nentries = j;
+	if(removed) dict->generation++;
+	return removed;
+}
+
+//
+//	Delete every entry of the dictionary and return how
+//	many were removed: the "clear all learning" action.
+//	Only ever called on the learning dictionary.
+//
+POBOX_INT pobox_clearlearn(POBoxDict *pbdict)
+{
+	int i,removed;
+	Dict *dict;
+
+	if(pbdict->type != POBOXDICT_STANDARD)
+		return -1;
+	dict = findpbdict(pbdict);
+	if(dict == NULL) return -1;
+
+	removed = dict->nentries;
+	for(i=0;i<dict->nentries;i++){
+		entry_free_strings(dict,&(dict->entry[i]));
+	}
+	dict->nentries = 0;
+	if(removed) dict->generation++;
+	return removed;
+}
+
 /////////////////////////////////////////////////////////////////
 //
 //	Read-only dictionary access for the sentence converter

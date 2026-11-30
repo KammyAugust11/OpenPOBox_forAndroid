@@ -425,6 +425,29 @@ Java_net_pitecan_poboxime_PoBoxEngine_nativeDeleteLearnPair(JNIEnv *env, jobject
 }
 
 /*
+ * Remove every learned (previous word -> word) pair from the
+ * learning dictionary - the entries that carry a context -
+ * keeping the plain learned words.  Returns how many entries
+ * were removed.  Persist with nativeSaveLearning.
+ */
+JNIEXPORT jint JNICALL
+Java_net_pitecan_poboxime_PoBoxEngine_nativeClearPairs(JNIEnv *env, jobject thiz) {
+    if (!initialized) return -1;
+    return (jint)pobox_clearpairs(&learndic);
+}
+
+/*
+ * Remove every entry of the learning dictionary.  Returns
+ * how many entries were removed.  Persist with
+ * nativeSaveLearning.
+ */
+JNIEXPORT jint JNICALL
+Java_net_pitecan_poboxime_PoBoxEngine_nativeClearLearning(JNIEnv *env, jobject thiz) {
+    if (!initialized) return -1;
+    return (jint)pobox_clearlearn(&learndic);
+}
+
+/*
  * Progressive romaji -> kana conversion for the composing display,
  * using the engine's own Roma2Kana table and rules so the
  * composing text always matches the kana the engine itself would
