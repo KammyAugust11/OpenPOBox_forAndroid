@@ -23,6 +23,7 @@ import android.view.HapticFeedbackConstants
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
 import android.widget.Button
 import android.widget.HorizontalScrollView
@@ -517,6 +518,9 @@ setTextColor(COLOR_SUBTEXT)
 }
 strip.addView(readingLabel)
 
+// A rebuilt keyboard gets fresh chips: pooled ones may still
+// hang in the previous candidate bar.
+chipPool.clear()
 candidateBar = LinearLayout(this).apply {
 orientation = LinearLayout.HORIZONTAL
 gravity = Gravity.CENTER_VERTICAL
@@ -2640,20 +2644,36 @@ return sb.toString()
 private fun renderCandidates() {
 updateEnterKey()
 candidateBar.removeAllViews()
+var used = 0
 candidates.forEachIndexed { index, cand ->
 // Empty candidates (the engine's empty-pattern fallback)
 // keep their slot in the list - indices must stay aligned
 // with the engine's result list - but render no chip.
 if (cand.word.isEmpty()) return@forEachIndexed
-candidateBar.addView(candidateChip(index, cand.word))
+// Chips are reused across refreshes (performance): every
+// keystroke used to construct a TextView and a drawable
+// per candidate - up to a hundred allocations and view
+// set-ups on the typing path. A pooled chip only gets its
+// text and candidate index replaced.
+val chip = if (used < chipPool.size) chipPool[used]
+else candidateChip().also { chipPool.add(it) }
+used++
+chip.tag = index
+if (chip.text.toString() != cand.word) chip.text = cand.word
+(chip.parent as? ViewGroup)?.removeView(chip)
+candidateBar.addView(chip)
 }
 // A new search restarts the strip from the left, POBox-style.
 candidateScroll.post { candidateScroll.scrollTo(0, 0)}
 }
 
-private fun candidateChip(index: Int, word: String): TextView {
+/** Reusable candidate chips (see renderCandidates). */
+private val chipPool = ArrayList<TextView>()
+
+/** A candidate chip; its candidate index is carried in its tag,
+* set by renderCandidates each time it is shown. */
+private fun candidateChip(): TextView {
 return TextView(this).apply {
-text = word
 textSize = 16f
 gravity = Gravity.CENTER
 setPadding(dp(14), 0, dp(14), 0)
@@ -2670,7 +2690,10 @@ setColor(COLOR_KEY_BG)
 setStroke(dp(1), COLOR_KEY_STROKE)
 }
 setTextColor(COLOR_TEXT)
-setOnClickListener { it.keyHaptic(); commitCandidate(index)}
+setOnClickListener {
+val index = it.tag as? Int ?: return@setOnClickListener
+it.keyHaptic(); commitCandidate(index)
+}
 }
 }
 

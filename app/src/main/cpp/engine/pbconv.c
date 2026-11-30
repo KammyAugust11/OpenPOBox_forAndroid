@@ -452,6 +452,23 @@ static void index_build(int d)
 		x->keysize += kl + 1;
 		x->n++;
 	}
+	// Memory: the arrays were sized for every entry and the key
+	// pool grows by doubling; give back what the build did not
+	// use (not every entry is indexable, and the pool's last
+	// doubling is mostly empty - over 1 MB for the bundled
+	// dictionary).  A failed shrink keeps the larger block.
+	if(x->n > 0 && x->n < x->cap){
+		int *ni; unsigned int *nu; unsigned char *nc;
+		if((ni = (int*)realloc(x->ent, sizeof(int) * x->n)) != NULL) x->ent = ni;
+		if((nu = (unsigned int*)realloc(x->koff, sizeof(unsigned int) * x->n)) != NULL) x->koff = nu;
+		if((nc = (unsigned char*)realloc(x->klen, x->n)) != NULL) x->klen = nc;
+		if((ni = (int*)realloc(x->next, sizeof(int) * x->n)) != NULL) x->next = ni;
+		x->cap = x->n;
+	}
+	if(x->keysize > 0 && x->keysize < x->keycap){
+		UC *nk = (UC*)realloc(x->keys, x->keysize);
+		if(nk != NULL){ x->keys = nk; x->keycap = x->keysize; }
+	}
 	for(nb=256; nb < (unsigned int)x->n * 2; nb <<= 1);
 	x->nbucket = nb;
 	x->bucket = (int*)malloc(sizeof(int) * nb);

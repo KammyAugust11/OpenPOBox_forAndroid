@@ -51,6 +51,49 @@ void asearch_makepat_st(AsearchState *st, unsigned char *pat, int m)
 	st->acceptpat = mask;
 }
 
+//
+//	Fast paths (performance).  The general loop below always
+//	carries all MAXMISMATCH+1 state rows over the whole text,
+//	whatever mismatch count the pattern was made for.  But row k
+//	only ever reads rows 0..k, so a search for m mismatches needs
+//	rows 0..m alone - and once all of those rows are zero they
+//	stay zero for the rest of the text, so the scan can stop.
+//	Almost every dictionary entry dies within its first two or
+//	three characters this way.  The rows that are computed use
+//	exactly the recurrences of the general loop, so the result
+//	is identical for every pattern and text.
+//
+static int asearch_match0(AsearchState *st, register unsigned char *text)
+{
+	register AsearchBits i0 = INITPAT;
+	register AsearchBits e = st->epsilon;
+	register AsearchBits mask;
+
+	for(;*text;text++){
+		mask = st->shiftpat[*text];
+		i0 = (i0 & e) | ((i0 & mask) >> 1);
+		if(i0 == 0) return 0;
+	}
+	return (i0 & st->acceptpat) != 0;
+}
+
+static int asearch_match1(AsearchState *st, register unsigned char *text)
+{
+	register AsearchBits i0 = INITPAT;
+	register AsearchBits i1 = 0;
+	register AsearchBits e = st->epsilon;
+	register AsearchBits mask;
+
+	for(;*text;text++){
+		mask = st->shiftpat[*text];
+		i1 = (i1 & e) | ((i1 & mask) >> 1) | (i0 >> 1) | i0;
+		i0 = (i0 & e) | ((i0 & mask) >> 1);
+		i1 |= (i0 >> 1);
+		if((i0 | i1) == 0) return 0;
+	}
+	return (i1 & st->acceptpat) != 0;
+}
+
 int asearch_match_st(AsearchState *st, register unsigned char *text)
 {
 	register AsearchBits i0 = INITPAT;
@@ -65,6 +108,11 @@ int asearch_match_st(AsearchState *st, register unsigned char *text)
 #endif
 	register AsearchBits mask;
 	register AsearchBits e = st->epsilon;
+
+	if(st->mismatch == 0) return asearch_match0(st,text);
+#if MAXMISMATCH > 0
+	if(st->mismatch == 1) return asearch_match1(st,text);
+#endif
 
 	for(;*text;text++){
 		mask = st->shiftpat[*text];
