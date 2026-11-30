@@ -1263,16 +1263,24 @@ cursorKanaOffset = null
 // unchanged and do not consume a one-shot).
 val shifted = englishMode && shiftState!= ShiftState.OFF &&
 ch.isLetter()
-composing.append(if (shifted) ch.uppercaseChar() else ch)
 if (englishMode) {
+// English mode is direct input: no conversion and no
+// prediction, so each letter is committed on the spot
+// instead of being held as composing text. The old
+// word-sized composing span made English typing feel
+// like Japanese unconfirmed input - the text stayed
+// uncommitted until space / enter / a mode switch.
+currentInputConnection?.commitText(
+(if (shifted) ch.uppercaseChar() else ch).toString(), 1)
 if (shifted && shiftState == ShiftState.ONE_SHOT) {
 shiftState = ShiftState.OFF
 updateShiftKey()
 }
-refreshEnglishComposing()
-} else {
-refreshCandidates()
+updateAssistKeys()
+return
 }
+composing.append(ch)
+refreshCandidates()
 }
 
 /**
@@ -1571,7 +1579,10 @@ currentInputConnection?.setComposingText(formOverride, 1)
 /**
 * English mode display update: the letters themselves are the
 * composing text - no kana conversion, no Japanese candidates.
-* The word is committed by space / enter / mode switch.
+* English letters no longer compose (onLetter commits them
+* directly); this remains for the paths that can still hold
+* an English-mode composition (numpad digits) and for
+* display refreshes.
 */
 private fun refreshEnglishComposing() {
 showingContextCandidates = false
@@ -1673,8 +1684,68 @@ currentInputConnection?.commitText(text, 1)
 PoBoxEngine.setContext(text)
 }
 
+/**
+* Backspace with the text cursor inside the composition:
+* removes the mora before the cursor (a cursor sitting
+* inside a mora removes that mora) and leaves the cursor
+* at the deletion point. Returns false when the cursor
+* is not tracked inside the composition - the caller
+* then deletes the pattern tail as before. The
+* granularity here is the mora, not the romaji
+* character: the framework reports the cursor in kana
+* offsets, so a position inside the composition has no
+* romaji address. (The tail path keeps its established
+* romaji-character granularity.) A form override
+* disables the path for one press: its offsets are
+* measured against the overridden display, and the
+* tail path's press reverts the display and re-syncs
+* them.
+*/
+private fun deleteAtCursor(): Boolean {
+if (englishMode || formOverride!= null) return false
+val offset = cursorKanaOffset?: return false
+val pattern = composing.toString()
+if (pattern.none { it.isLetter()}) return false
+val kana = PoBoxEngine.roma2Kana(pattern)
+if (offset <= 0 || offset >= kana.length) return false
+val bounds = moraBoundaries(pattern, kana)
+val i = bounds.indexOfLast { it.second <= offset}
+val newPattern: String
+val newOffset: Int
+if (bounds[i].second == offset) {
+// Cursor on a mora boundary: remove the mora
+// that ends there.
+val prev = bounds[i - 1]
+newPattern = pattern.substring(0, prev.first) +
+pattern.substring(bounds[i].first)
+newOffset = prev.second
+} else {
+// Cursor inside a mora: remove that mora.
+val next = bounds[i + 1]
+newPattern = pattern.substring(0, bounds[i].first) +
+pattern.substring(next.first)
+newOffset = bounds[i].second
+}
+composing.setLength(0)
+composing.append(newPattern)
+cursorKanaOffset = newOffset
+refreshCandidates()
+if (newOffset == 0 && newPattern.isNotEmpty() &&
+composingStartAbs >= 0) {
+// No split exists at offset 0, so applyComposingText
+// did not place the cursor; put it back at the
+// composition start explicitly.
+currentInputConnection?.setSelection(
+composingStartAbs, composingStartAbs)
+}
+return true
+}
+
 private fun onDelete() {
 if (composing.isNotEmpty()) {
+// Cursor inside the composition: delete there,
+// not at the pattern tail.
+if (deleteAtCursor()) return
 formOverride = null
 formOverrideIndex = -1
 // Deleting works on the pattern tail as before; a
