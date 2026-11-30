@@ -915,9 +915,9 @@ val bottom = LinearLayout(this).apply {
 orientation = LinearLayout.HORIZONTAL
 gravity = Gravity.CENTER
 }
-// Mode key (bottom-left): cycles Japanese -> English ->
-// numeric pad -> Japanese (see cycleInputMode); the label
-// shows the current mode.
+// Mode key (bottom-left): toggles Japanese <-> English
+// (see cycleInputMode); the numeric pad is reached via the
+// 123 key. The label shows the current mode.
 bottom.addView(
 plainKey(if (englishMode) "A" else "あ", function = true) { cycleInputMode()}
 // plainKey returns View; the underlying key is a Button.
@@ -1003,9 +1003,8 @@ orientation = LinearLayout.HORIZONTAL
 gravity = Gravity.CENTER
 }
 // Bottom row: mode / 0 / kaomoji / symbols. The mode key
-// leads the row: the pad is the numeric mode of the
-// three-way cycle, and its key (labelled with the current
-// mode) cycles back to Japanese.
+// leads the row: its key (labelled with the current mode)
+// returns from the pad to the Japanese letters.
 last.addView(plainKey("数", function = true) { cycleInputMode()})
 last.addView(plainKey("0") { onNumpadDigit('0')})
 last.addView(plainKey("顔", function = true) { showSurface(Surface.KAOMOJI)})
@@ -1327,27 +1326,46 @@ if (longPressMap.containsKey(ch)) ({ onLetterLongPress(ch)}) else null
 * The top row already carries the flick digit there, so the
 * assignment joins it on the same hint line.
 */
-private fun letterKeyLabel(ch: Char, flickHint: String? = null): CharSequence {
+private fun letterKeyLabel(ch: Char, flickHint: String? = null,
+upper: Boolean = false): CharSequence {
 val assigned = longPressMap[ch]
 val hint = when {
 flickHint != null && assigned != null -> "$flickHint $assigned"
 flickHint != null -> flickHint
 else -> assigned
 }
-return if (hint == null) ch.toString()
-else keyLabelWithHint(ch.toString(), hint)
+val glyph = if (upper) ch.uppercase() else ch.toString()
+return if (hint == null) glyph
+else keyLabelWithHint(glyph, hint)
 }
 
 /**
-* Mode key: a three-way cycle - Japanese letters -> English
-* letters -> numeric pad -> Japanese letters. The numeric
-* pad is a mode of its own in the cycle (its key sits in the
-* pad's old ABC slot and is labelled 数）; the 123 key remains
-* as a direct shortcut to the pad. Symbols and kaomoji are
-* not part of the cycle: they are reached from the pad's
+* Letter key faces follow the shift state in English mode:
+* while one-shot shift is armed or caps is locked, the glyphs
+* show uppercase (the Gboard behaviour); the flick digit
+* hints and the long-press sub-labels stay as they are.
+* Called from updateShiftKey, the single place every shift
+* state change already passes through.
+*/
+private fun updateLetterKeyCase() {
+val upper = englishMode && shiftState != ShiftState.OFF
+for ((ch, view) in letterKeyViews) {
+if (ch == '-') continue
+val hint = "qwertyuiop".indexOf(ch).takeIf { it >= 0}
+?.let { "1234567890"[it].toString()}
+(view as? TextView)?.text = letterKeyLabel(ch, hint, upper)
+}
+}
+
+/**
+* Mode key: on the letters surface it toggles Japanese <->
+* English; on the numeric pad it returns to the Japanese
+* letters (the pad's key sits in the pad's old ABC slot and
+* is labelled 数）. The pad itself is reached via the 123
+* key. Symbols and kaomoji are reached from the pad's
 * 記号/顔 keys as before. Pending compositions are finalised
-* by the transitions themselves (toggleEnglishMode for
-* Japanese -> English, showSurface for the pad transitions).
+* by the transitions themselves (toggleEnglishMode for the
+* letters toggle, showSurface for the pad transitions).
 */
 private fun cycleInputMode() {
 when {
@@ -1363,8 +1381,9 @@ updateModeRowKeys()
 showSurface(Surface.LETTERS)
 }
 currentSurface == Surface.LETTERS && englishMode ->
-// English -> numeric pad.
-showSurface(Surface.NUMPAD)
+// English -> Japanese. The pad is not part of the mode
+// key's cycle anymore: it is reached via the 123 key.
+toggleEnglishMode()
 currentSurface == Surface.LETTERS ->
 // Japanese -> English.
 toggleEnglishMode()
@@ -1421,6 +1440,7 @@ updateShiftKey()
 */
 private fun updateShiftKey() {
 val view = shiftKeyView?: return
+updateLetterKeyCase()
 if (!englishMode) {
 shiftState = ShiftState.OFF
 view.text = "英数カナ"
