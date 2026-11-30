@@ -725,7 +725,12 @@ super.onFinishInputView(finishingInput)
 * is before the cursor. Reports caused by our own
 * applyComposingText (cursor placed back at the split
 * point) recompute the same split and stop there, so this
-* cannot loop.
+* cannot loop. Reports whose composing region length no
+* longer matches the current display were generated
+* against an older composition text (e.g. before a
+* backspace repeat's own deletion); their offsets are in
+* the old text's coordinates and are dropped, so a late
+* report cannot shift the next deletion by a mora.
 */
 override fun onUpdateSelection(
 oldSelStart: Int, oldSelEnd: Int,
@@ -741,6 +746,8 @@ composing.none { it.isLetter()}
 cursorKanaOffset = null
 return
 }
+if (candidatesStart >= 0 && candidatesEnd >= candidatesStart &&
+candidatesEnd - candidatesStart!= displayComposing().length) return
 val offset = if (candidatesStart < 0 || newSelStart!= newSelEnd) null
 else (newSelStart - candidatesStart)
 .takeIf { it in 0..displayComposing().length }
