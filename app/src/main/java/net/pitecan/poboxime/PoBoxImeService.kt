@@ -1335,10 +1335,17 @@ setOnClickListener { it.keyHaptic(); insertLiteral(entry)}
 // ---- input handling -------------------------------------------------
 
 private fun onLetter(ch: Char) {
+// With the cursor parked inside the composition, the
+// letter goes in at the cursor's mora boundary instead
+// of being appended at the tail (which used to yank the
+// cursor back to the end and made mid-composition
+// insertion impossible). The split is captured before
+// the state resets below; the apostrophe separator
+// reaches this path too (onLetterLongPress forwards to
+// onLetter), so it inserts at the cursor as well.
+val split = if (englishMode) null else computeSplit()
 formOverride = null
 formOverrideIndex = -1
-// Typing appends to the pattern and returns the cursor
-// to its end: any cursor split is over.
 cursorKanaOffset = null
 // English-mode shift uppercases letters only (the '-'
 // of the long-vowel key and the like pass through
@@ -1359,6 +1366,23 @@ shiftState = ShiftState.OFF
 updateShiftKey()
 }
 updateAssistKeys()
+return
+}
+if (split != null) {
+val head = split.headPattern
+val tail = composing.substring(head.length)
+val newHead = head + ch
+// How much the head's kana display grows by the
+// inserted letter (0 while it is a pending consonant,
+// 1 when it completes a mora): the cursor stays right
+// after the insertion point.
+val delta = PoBoxEngine.roma2Kana(newHead).length -
+PoBoxEngine.roma2Kana(head).length
+composing.setLength(0)
+composing.append(newHead)
+composing.append(tail)
+cursorKanaOffset = split.headKanaLength + delta
+refreshCandidates()
 return
 }
 composing.append(ch)
@@ -1897,6 +1921,35 @@ composingStartAbs, composingStartAbs)
 return true
 }
 
+/**
+* Deletes one displayed unit from the pattern tail: the
+* last mora when the tail is converted kana (kaka -> ka,
+* konn -> ko - one press, one kana, never leaving a bare
+* consonant behind), or the last raw character when the
+* tail is still unconverted romaji (kak -> ka) or not
+* letters at all (digits and symbols delete one character,
+* as before).
+*/
+private fun deleteTailUnit() {
+val pattern = composing.toString()
+if (pattern.any { it.isLetter()}) {
+val kana = PoBoxEngine.roma2Kana(pattern)
+val bounds = moraBoundaries(pattern, kana)
+// The final boundary always sits at the pattern end;
+// the one before it starts the last displayed unit -
+// a whole mora, or the unconverted romaji tail when
+// the pattern ends mid-mora.
+if (bounds.size >= 2) {
+val start = bounds[bounds.size - 2].first
+if (start < pattern.length) {
+composing.deleteRange(start, pattern.length)
+return
+}
+}
+}
+composing.deleteCharAt(composing.length - 1)
+}
+
 private fun onDelete() {
 if (composing.isNotEmpty()) {
 // Cursor inside the composition: delete there,
@@ -1904,10 +1957,10 @@ if (composing.isNotEmpty()) {
 if (deleteAtCursor()) return
 formOverride = null
 formOverrideIndex = -1
-// Deleting works on the pattern tail as before; a
-// cursor split does not survive it.
+// Deleting works on the pattern tail; a cursor
+// split does not survive it.
 cursorKanaOffset = null
-composing.deleteCharAt(composing.length - 1)
+deleteTailUnit()
 when {
 englishMode && composing.isNotEmpty() -> refreshEnglishComposing()
 englishMode -> clearComposing()
