@@ -323,7 +323,7 @@ for (ch in 'a'..'z') {
 val key = PREF_LONGPRESS_PREFIX + ch
 val value = if (prefs.contains(key)) prefs.getString(key, "")
 else DEFAULT_LONG_PRESS[ch]
-if (!value.isNullOrEmpty()) map[ch] = value.take(1)
+if (!value.isNullOrEmpty()) map[ch] = value.take(4)
 }
 return map
 }
@@ -1321,11 +1321,78 @@ refreshCandidates()
 */
 private fun onLetterLongPress(ch: Char) {
 val assigned = longPressMap[ch]?: return
-if (assigned == "'" && composing.isNotEmpty()) {
+if (assigned.length > 1) {
+// Several characters on one key: the hold opens a
+// small chooser above the keyboard instead of
+// inserting anything (Gboard's long-press popup).
+showLongPressChooser(assigned)
+} else {
+insertLongPressChar(assigned)
+}
+}
+
+/** Inserts one long-press character: the apostrophe is
+* the romaji separator while composing, anything else is
+* a literal after the composition. */
+private fun insertLongPressChar(text: String) {
+if (text == "'" && composing.isNotEmpty()) {
 onLetter('\'')
 } else {
-insertLiteral(assigned)
+insertLiteral(text)
 }
+}
+
+private var longPressPopup: android.widget.PopupWindow? = null
+
+/** The long-press chooser for a multi-character
+* assignment: one tappable cell per character, shown
+* above the keyboard until a character is picked or the
+* popup is dismissed from outside. */
+private fun showLongPressChooser(chars: String) {
+longPressPopup?.dismiss()
+val row = LinearLayout(this).apply {
+orientation = LinearLayout.HORIZONTAL
+setPadding(dp(4), dp(4), dp(4), dp(4))
+background = GradientDrawable().apply {
+setColor(COLOR_BG_STRIP)
+cornerRadius = dp(10).toFloat()
+}
+}
+for (c in chars) {
+row.addView(TextView(this).apply {
+text = c.toString()
+textSize = 20f
+gravity = Gravity.CENTER
+setTextColor(COLOR_TEXT)
+setPadding(dp(18), dp(10), dp(18), dp(10))
+layoutParams = LinearLayout.LayoutParams(
+LinearLayout.LayoutParams.WRAP_CONTENT,
+LinearLayout.LayoutParams.WRAP_CONTENT
+).apply { marginStart = dp(3); marginEnd = dp(3)}
+background = GradientDrawable().apply {
+setColor(COLOR_KEY_BG)
+cornerRadius = dp(8).toFloat()
+setStroke(dp(1), COLOR_KEY_STROKE)
+}
+setOnClickListener {
+longPressPopup?.dismiss()
+insertLongPressChar(c.toString())
+}
+})
+}
+val popup = android.widget.PopupWindow(row,
+android.view.ViewGroup.LayoutParams.WRAP_CONTENT,
+android.view.ViewGroup.LayoutParams.WRAP_CONTENT, false)
+popup.isOutsideTouchable = true
+popup.setBackgroundDrawable(
+android.graphics.drawable.ColorDrawable(
+android.graphics.Color.TRANSPARENT))
+popup.setOnDismissListener {
+if (longPressPopup === popup) longPressPopup = null
+}
+longPressPopup = popup
+popup.showAtLocation(keyboardContainer, Gravity.BOTTOM, 0,
+keyboardContainer.height + dp(6))
 }
 
 /** The long-press action for a letter key, or null when the
@@ -2926,8 +2993,10 @@ const val PREF_DYNAMIC_ENABLED = "dynamic_enabled"
 const val PREF_ENGLISH_MODE = "english_mode"
 const val PREF_HAPTICS = "haptics"
 // Per-letter long-press assignment (see longPressMap):
-// the key is the prefix + the letter, the value the single
-// assigned character; a stored empty string disables the
+// the key is the prefix + the letter, the value the
+// assigned characters (up to four; several characters
+// open a chooser on the hold); a stored empty string
+// disables the
 // key, an absent key falls back to DEFAULT_LONG_PRESS.
 const val PREF_LONGPRESS_PREFIX = "longpress_"
 // Long-press duration (see longPressDelayMs): the stored
@@ -2948,7 +3017,7 @@ val DEFAULT_LONG_PRESS: Map<Char, String> = mapOf(
 'q' to "%", 'w' to "\\", 'e' to "|", 'r' to "=", 't' to "[",
 'y' to "]", 'u' to "<", 'i' to ">", 'o' to "{", 'p' to "}",
 'a' to "@", 's' to "#", 'd' to "¥", 'f' to "_", 'g' to "&",
-'h' to "-", 'j' to "+", 'k' to "(", 'l' to ")",
+'h' to "-/", 'j' to "+", 'k' to "(", 'l' to ")",
 'z' to "*", 'x' to "\"", 'c' to "'", 'v' to ":", 'b' to ";",
 'n' to "!", 'm' to "?"
 )
