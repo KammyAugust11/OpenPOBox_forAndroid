@@ -99,63 +99,67 @@ class SettingsActivity : Activity() {
             layoutParams = rowParams(pad / 2)
         })
         // One editable cell per letter, laid out in the
-        // keyboard's own row order.
+        // keyboard's own row order. The long-vowel key
+        // (stored under '-') closes the second row, as
+        // it does on the keyboard itself.
         val cellParams = LinearLayout.LayoutParams(
             0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f
         )
+        fun addCell(rowLayout: LinearLayout, ch: Char, header: String) {
+            val prefKey = PREF_LONGPRESS_PREFIX + ch
+            val current = if (prefs.contains(prefKey)) {
+                prefs.getString(prefKey, "")
+            } else {
+                DEFAULT_LONG_PRESS[ch] ?: ""
+            }
+            val cell = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = cellParams
+            }
+            cell.addView(TextView(this).apply {
+                text = header
+                gravity = Gravity.CENTER
+            })
+            cell.addView(EditText(this).apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                )
+                setText(current)
+                setSingleLine(true)
+                gravity = Gravity.CENTER
+                // Added after setText so the initial value
+                // is not written back as an explicit pref.
+                addTextChangedListener(object : TextWatcher {
+                    override fun beforeTextChanged(
+                        s: CharSequence?, start: Int, count: Int, after: Int
+                    ) {}
+                    override fun onTextChanged(
+                        s: CharSequence?, start: Int, before: Int, count: Int
+                    ) {}
+                    override fun afterTextChanged(s: Editable?) {
+                        val text = s?.toString() ?: ""
+                        // One character at most; a fresh
+                        // keystroke replaces the old value.
+                        val value = if (text.length <= 1) text
+                            else text.substring(text.length - 1)
+                        if (value != text) {
+                            setText(value)
+                            setSelection(value.length)
+                        }
+                        prefs.edit().putString(prefKey, value).apply()
+                    }
+                })
+            })
+            rowLayout.addView(cell)
+        }
         for (letters in listOf("qwertyuiop", "asdfghjkl", "zxcvbnm")) {
             val rowLayout = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 layoutParams = rowParams(pad / 2)
             }
-            for (ch in letters) {
-                val prefKey = PREF_LONGPRESS_PREFIX + ch
-                val current = if (prefs.contains(prefKey)) {
-                    prefs.getString(prefKey, "")
-                } else {
-                    DEFAULT_LONG_PRESS[ch] ?: ""
-                }
-                val cell = LinearLayout(this).apply {
-                    orientation = LinearLayout.VERTICAL
-                    layoutParams = cellParams
-                }
-                cell.addView(TextView(this).apply {
-                    text = ch.toString()
-                    gravity = Gravity.CENTER
-                })
-                cell.addView(EditText(this).apply {
-                    layoutParams = LinearLayout.LayoutParams(
-                        LinearLayout.LayoutParams.MATCH_PARENT,
-                        LinearLayout.LayoutParams.WRAP_CONTENT
-                    )
-                    setText(current)
-                    setSingleLine(true)
-                    gravity = Gravity.CENTER
-                    // Added after setText so the initial value
-                    // is not written back as an explicit pref.
-                    addTextChangedListener(object : TextWatcher {
-                        override fun beforeTextChanged(
-                            s: CharSequence?, start: Int, count: Int, after: Int
-                        ) {}
-                        override fun onTextChanged(
-                            s: CharSequence?, start: Int, before: Int, count: Int
-                        ) {}
-                        override fun afterTextChanged(s: Editable?) {
-                            val text = s?.toString() ?: ""
-                            // One character at most; a fresh
-                            // keystroke replaces the old value.
-                            val value = if (text.length <= 1) text
-                                else text.substring(text.length - 1)
-                            if (value != text) {
-                                setText(value)
-                                setSelection(value.length)
-                            }
-                            prefs.edit().putString(prefKey, value).apply()
-                        }
-                    })
-                })
-                rowLayout.addView(cell)
-            }
+            for (ch in letters) addCell(rowLayout, ch, ch.toString())
+            if (letters == "asdfghjkl") addCell(rowLayout, '-', "ー")
             layout.addView(rowLayout)
         }
         layout.addView(Button(this).apply {
@@ -163,7 +167,7 @@ class SettingsActivity : Activity() {
             layoutParams = rowParams(pad / 2)
             setOnClickListener {
                 val editor = prefs.edit()
-                for (ch in 'a'..'z') editor.remove(PREF_LONGPRESS_PREFIX + ch)
+                for (ch in ('a'..'z') + '-') editor.remove(PREF_LONGPRESS_PREFIX + ch)
                 editor.apply()
                 recreate()
             }
@@ -405,7 +409,7 @@ class SettingsActivity : Activity() {
             'a' to "@", 's' to "#", 'd' to "¥", 'f' to "_", 'g' to "&",
             'h' to "-", 'j' to "+", 'k' to "(", 'l' to ")",
             'z' to "*", 'x' to "\"", 'c' to "'", 'v' to ":", 'b' to ";",
-            'n' to "!", 'm' to "?"
+            'n' to "!", 'm' to "?", '-' to "/"
         )
     }
 }
