@@ -955,7 +955,7 @@ onLongPress = { showSurface(Surface.SYMBOLS)},
 longPressLabel = "記号") { showSurface(Surface.NUMPAD)})
 bottom.addView(
 plainKey(if (englishMode) "," else "、", function = true) {
-insertPunctuation(if (englishMode) "," else "、")
+insertLiteral(if (englishMode) "," else "、")
 }
 .also { commaKeyView = it as TextView}
 )
@@ -976,7 +976,7 @@ plainKey("空白", function = true, fitLabel = true) { onSpaceOrCommit()}
 )
 bottom.addView(
 plainKey(if (englishMode) "." else "。", function = true) {
-insertPunctuation(if (englishMode) "." else "。")
+insertLiteral(if (englishMode) "." else "。")
 }
 .also { periodKeyView = it as TextView}
 )
@@ -1751,31 +1751,6 @@ if (composing.isNotEmpty()) {
 clearSplitAndRefresh()
 currentInputConnection?.commitText(displayComposing(), 1)
 clearComposing()
-}
-currentInputConnection?.commitText(text, 1)
-PoBoxEngine.setContext(text)
-}
-
-/**
-* Sentence punctuation from its dedicated keys (、/。
-* and, in English mode, ,/.): the composition is
-* committed CONVERTED - the top candidate - before the
-* mark is inserted. Unlike a digit or a symbol (see
-* insertLiteral, which commits the composition as
-* kana), a sentence mark is the writer's own closing
-* action: the established IME behaviour, and what a
-* whole-sentence conversion is for - type the sentence,
-* close it with 。 and the conversion lands with it.
-*/
-private fun insertPunctuation(text: String) {
-if (composing.isNotEmpty()) {
-clearSplitAndRefresh()
-if (candidates.isNotEmpty()) {
-commitCandidate(0)
-} else {
-currentInputConnection?.commitText(displayComposing(), 1)
-clearComposing()
-}
 }
 currentInputConnection?.commitText(text, 1)
 PoBoxEngine.setContext(text)
