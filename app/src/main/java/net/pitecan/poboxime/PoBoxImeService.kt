@@ -1812,7 +1812,11 @@ private fun commitComposingKana() {
 if (composing.isEmpty()) return
 val split = activeSplit
 if (split == null) {
-val kana = displayComposing()
+// Committing settles the composition: without a form
+// override the final conversion is committed, so a
+// pending trailing "n" lands as ん, not as a romaji
+// letter. An override already holds a final form.
+val kana = formOverride?: PoBoxEngine.roma2KanaFinal(composing.toString())
 currentInputConnection?.commitText(kana, 1)
 PoBoxEngine.setContext(kana)
 clearComposing()
@@ -2722,7 +2726,7 @@ return list
 private fun okuriganaStemCoverage(word: String, pattern: String): Int? {
 for (j in pattern.indices) {
 if (pattern[j] !in "bcdfghjklmpqrstvwxyz") continue
-val tail = PoBoxEngine.roma2Kana(pattern.substring(j))
+val tail = PoBoxEngine.roma2KanaFinal(pattern.substring(j))
 if (tail.isEmpty() || tail == pattern.substring(j)) continue
 if (tail.any { it !in 'ぁ'..'ゖ' && it != 'ー'}) continue
 if (!word.endsWith(tail)) continue
@@ -2742,7 +2746,12 @@ return null
 * by the caller's deduplication.)
 */
 private fun formVariants(pattern: String): List<String> {
-val hiragana = PoBoxEngine.roma2Kana(pattern)
+// Form variants are commit targets (strip candidates,
+// and the override the confirm key commits), so they
+// take the final conversion: a trailing "n" resolves
+// to ん here even though the composing display keeps
+// it pending.
+val hiragana = PoBoxEngine.roma2KanaFinal(pattern)
 val katakana = hiraganaToKatakana(hiragana)
 val halfKatakana = katakanaToHalfwidth(katakana)
 val fullAscii = pattern.map { ch ->

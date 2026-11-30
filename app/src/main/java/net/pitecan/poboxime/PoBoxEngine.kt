@@ -503,7 +503,11 @@ object PoBoxEngine {
     private fun generatedForms(
         pattern: String
     ): List<Pair<String, String>> {
-        val hiragana = roma2Kana(pattern)
+        // Commit targets: the final conversion, so a
+        // trailing "n" resolves to ん in these candidates
+        // even though the composing display keeps it
+        // pending.
+        val hiragana = roma2KanaFinal(pattern)
         val katakana = StringBuilder(hiragana.length)
         for (ch in hiragana) {
             katakana.append(
@@ -735,8 +739,13 @@ object PoBoxEngine {
      * Progressive romaji -> hiragana conversion via the engine's own
      * Roma2Kana table (the same conversion the engine applies to its
      * kana candidates). Unconvertible tail characters stay romaji, so
-     * "kan" -> "かん" and "ky" -> "ky". Works before/without init:
-     * the table is independent of the dictionaries.
+     * "ky" -> "ky". One deliberate difference from the raw table: a
+     * trailing SINGLE "n" stays "n" ("kan" -> "かn"), because it is
+     * not decided yet - the next keystroke may turn it into a na-row
+     * syllable. "nn" is settled as ん by the nn rule and stays ん,
+     * and an "n" before a consonant or an apostrophe resolves to ん
+     * as usual. Works before/without init: the table is independent
+     * of the dictionaries.
      */
     fun roma2Kana(pattern: String): String {
         if (pattern.isEmpty()) return ""
@@ -749,9 +758,37 @@ object PoBoxEngine {
         synchronized(kanaCache) { kanaCache[pattern]?.let { return it } }
         val raw = nativeRoma2Kana(pattern.toByteArray(EUC_JP)) ?: return pattern
         val kana = decodeCandidate(raw)
-        synchronized(kanaCache) { kanaCache[pattern] = kana }
+        val adjusted = if (pattern.endsWith('n') && !pattern.endsWith("nn") &&
+            kana.endsWith('ん')
+        ) kana.dropLast(1) + "n" else kana
+        synchronized(kanaCache) { kanaCache[pattern] = adjusted }
+        return adjusted
+    }
+
+    /**
+     * The raw Roma2Kana conversion with no progressive
+     * adjustment: a trailing single "n" resolves to ん
+     * ("kan" -> "かん"). This is the FINAL form, used where
+     * the converted text is about to be committed - the
+     * form variants (strip candidates and the 英数カナ
+     * override) and the kana commit - where a pending "n"
+     * must not survive into the editor.
+     */
+    fun roma2KanaFinal(pattern: String): String {
+        if (pattern.isEmpty()) return ""
+        synchronized(kanaFinalCache) { kanaFinalCache[pattern]?.let { return it } }
+        val raw = nativeRoma2Kana(pattern.toByteArray(EUC_JP)) ?: return pattern
+        val kana = decodeCandidate(raw)
+        synchronized(kanaFinalCache) { kanaFinalCache[pattern] = kana }
         return kana
     }
+
+    private val kanaFinalCache =
+        object : LinkedHashMap<String, String>(64, 0.75f, true) {
+            override fun removeEldestEntry(
+                eldest: MutableMap.MutableEntry<String, String>
+            ): Boolean = size > KANA_CACHE_MAX
+        }
 
     private val kanaCache =
         object : LinkedHashMap<String, String>(64, 0.75f, true) {
