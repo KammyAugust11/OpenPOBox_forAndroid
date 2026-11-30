@@ -155,6 +155,34 @@ val headKanaLength: Int
 )
 private var activeSplit: CursorSplit? = null
 
+/**
+* The insertion point of the last mid-composition letter, in
+* romaji (fix68). A cursor split is otherwise derived from
+* the cursor's kana offset rounded DOWN to a mora boundary,
+* so a letter that does not complete a mora (the c of "cho")
+* was never part of the head: the next letter went in before
+* it (cho -> おhc). The anchor keeps the head exactly where
+* the last letter went. It is self-validating: it applies
+* only while the composition is unchanged and the cursor is
+* still reported at [headKanaLength]; any other edit or
+* cursor move simply stops matching it.
+*/
+private data class InsertAnchor(
+val composing: String,
+val headLength: Int,
+val headKanaLength: Int
+)
+private var insertAnchor: InsertAnchor? = null
+
+/** The anchored split, if the anchor still describes the
+* current composition and cursor. */
+private fun anchoredSplit(): CursorSplit? {
+val a = insertAnchor ?: return null
+if (formOverride != null || cursorKanaOffset != a.headKanaLength ||
+a.composing != composing.toString()) return null
+return CursorSplit(a.composing.substring(0, a.headLength), a.headKanaLength)
+}
+
 /** True while the strip shows post-commit next-word candidates. */
 private var showingContextCandidates = false
 
@@ -1344,6 +1372,10 @@ private fun onLetter(ch: Char) {
 // reaches this path too (onLetterLongPress forwards to
 // onLetter), so it inserts at the cursor as well.
 val split = if (englishMode) null else computeSplit()
+// Whether the head came from the insertion anchor (this
+// letter continues one just inserted mid-composition) -
+// read before the cursor state is reset below.
+val anchored = split != null && anchoredSplit() != null
 formOverride = null
 formOverrideIndex = -1
 cursorKanaOffset = null
@@ -1369,19 +1401,38 @@ updateAssistKeys()
 return
 }
 if (split != null) {
-val head = split.headPattern
-val tail = composing.substring(head.length)
+var head = split.headPattern
+var tail = composing.substring(head.length)
+// A separator this path put in at the insertion point
+// is re-decided below for the new letter.
+if (tail.startsWith("'")) tail = tail.substring(1)
+// A head that ends in a single n the user SEES as ん (a
+// mora boundary, not an n just typed here) keeps it: a
+// vowel / y / n inserted after it would re-read it
+// (はん + yo -> はにょ).
+if (!anchored && head.endsWith('n') && !head.endsWith("nn") &&
+PoBoxEngine.roma2KanaFinal(head).endsWith('ん') &&
+ch in "aiueoyn") {
+head += "'"
+}
 val newHead = head + ch
-// How much the head's kana display grows by the
-// inserted letter (0 while it is a pending consonant,
-// 1 when it completes a mora): the cursor stays right
-// after the insertion point.
-val delta = PoBoxEngine.roma2Kana(newHead).length -
-PoBoxEngine.roma2Kana(head).length
+// The romaji of head and tail must not fuse across the
+// insertion point (kan + no -> かんお, a + kiu -> あきう).
+// Where they would, an apostrophe - the separator
+// Roma2Kana already honours - keeps them apart.
+val sep = if (PoBoxEngine.roma2KanaFinal(newHead + tail) !=
+PoBoxEngine.roma2KanaFinal(newHead) +
+PoBoxEngine.roma2KanaFinal(tail)) "'" else ""
 composing.setLength(0)
 composing.append(newHead)
+composing.append(sep)
 composing.append(tail)
-cursorKanaOffset = split.headKanaLength + delta
+// The cursor stays right after the inserted letter,
+// pending consonant included, and the next letter
+// continues from there (see InsertAnchor).
+val headKana = PoBoxEngine.roma2Kana(newHead).length
+cursorKanaOffset = headKana
+insertAnchor = InsertAnchor(composing.toString(), newHead.length, headKana)
 refreshCandidates()
 return
 }
@@ -1887,6 +1938,32 @@ PoBoxEngine.setContext(text)
 */
 private fun deleteAtCursor(): Boolean {
 if (englishMode || formOverride!= null) return false
+// Right after a mid-composition letter that is still
+// pending romaji (the c of "cho"), backspace takes that
+// letter back - the mora rule below would remove it
+// together with the kana after it (fix68).
+anchoredSplit()?.let { a ->
+val head = a.headPattern
+val headKana = PoBoxEngine.roma2Kana(head)
+if (headKana.lastOrNull()?.let { it in 'a'..'z' } == true) {
+var newHead = head.dropLast(1)
+var tail = composing.substring(head.length)
+if (tail.startsWith("'")) tail = tail.substring(1)
+if (newHead.endsWith("'")) newHead = newHead.dropLast(1)
+val sep = if (tail.isNotEmpty() &&
+PoBoxEngine.roma2KanaFinal(newHead + tail) !=
+PoBoxEngine.roma2KanaFinal(newHead) +
+PoBoxEngine.roma2KanaFinal(tail)) "'" else ""
+composing.setLength(0)
+composing.append(newHead).append(sep).append(tail)
+val k = PoBoxEngine.roma2Kana(newHead).length
+cursorKanaOffset = k
+insertAnchor = if (newHead.isEmpty()) null
+else InsertAnchor(composing.toString(), newHead.length, k)
+refreshCandidates()
+return true
+}
+}
 val offset = cursorKanaOffset?: return false
 val pattern = composing.toString()
 if (pattern.none { it.isLetter()}) return false
@@ -2358,7 +2435,14 @@ pattern: String, kana: String
 val bounds = mutableListOf(0 to 0)
 for (len in 1 until pattern.length) {
 val prefix = pattern.substring(0, len)
-val converted = PoBoxEngine.roma2Kana(prefix)
+// The FINAL conversion (fix68): with the display form a
+// prefix ending in a single n reads "...n" (fix66), which
+// the latin test below rejected - every ん before a
+// consonant lost its boundary (sanzi: backspace removed
+// んじ whole; the cursor could not split after ん). Whether
+// that n really is ん is settled by the startsWith test
+// against the whole conversion below.
+val converted = PoBoxEngine.roma2KanaFinal(prefix)
 if (converted == prefix) continue
 if (converted.any { it in 'a'..'z' || it in 'A'..'Z'}) continue
 if (!kana.startsWith(converted)) continue
@@ -2389,8 +2473,19 @@ if (pattern.none { it.isLetter()}) return null
 val hiragana = PoBoxEngine.roma2Kana(pattern)
 if (displayComposing().length!= hiragana.length) return null
 if (offset >= hiragana.length) return null
+anchoredSplit()?.let { return it }
+// Of the boundaries at or before the cursor, take the
+// last one where head and tail convert independently to
+// the whole: inside "nn" + vowel (kun|n|iku) two
+// boundaries share a kana offset, and the later one
+// would leave the tail's に without its n.
+val whole = PoBoxEngine.roma2KanaFinal(pattern)
 val boundary = moraBoundaries(pattern, hiragana)
-.lastOrNull { it.second <= offset}?: return null
+.lastOrNull {
+it.second <= offset &&
+PoBoxEngine.roma2KanaFinal(pattern.substring(0, it.first)) +
+PoBoxEngine.roma2KanaFinal(pattern.substring(it.first)) == whole
+}?: return null
 if (boundary.first == 0 || boundary.first == pattern.length) {
 return null
 }
@@ -2846,6 +2941,7 @@ formOverrideIndex = -1
 cursorKanaOffset = null
 activeSplit = null
 composingStartAbs = -1
+insertAnchor = null
 candidates = emptyList()
 showingContextCandidates = false
 showingPunctVariants = false
