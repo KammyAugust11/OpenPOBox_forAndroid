@@ -747,7 +747,13 @@ else (newSelStart - candidatesStart)
 if (offset == cursorKanaOffset) return
 cursorKanaOffset = offset
 if (computeSplit()?.headPattern!= activeSplit?.headPattern) {
-refreshCandidates()
+// The composing text itself has not changed - only the
+// split point did - so rebuild the strip without writing
+// to the editor. Re-applying the text and the selection
+// in answer to a selection report races with reports
+// that are still in flight (cursor-key repeat, handle
+// drag) and makes the cursor jump back and forth.
+refreshCandidates(applyToEditor = false)
 }
 }
 
@@ -2202,7 +2208,7 @@ activeSplit = null
 refreshCandidates()
 }
 
-private fun refreshCandidates() {
+private fun refreshCandidates(applyToEditor: Boolean = true) {
 // Instrumentation (see PerfStats): the whole refresh is
 // timed, with the main search and the partial candidates
 // broken out separately (time and engine-search count
@@ -2298,7 +2304,7 @@ renderCandidates()
 updateAssistKeys()
 val display = displayComposing()
 readingLabel.text = display
-applyComposingText(display)
+if (applyToEditor) applyComposingText(display)
 // The segMs / segSearches slots stay in PerfStats but
 // are always 0: segmentation was removed.
 PerfStats.recordRefresh(
