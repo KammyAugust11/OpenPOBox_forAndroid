@@ -319,7 +319,7 @@ else LONG_PRESS_DELAY_MS
 private fun loadLongPressPrefs(): Map<Char, String> {
 val prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
 val map = HashMap<Char, String>()
-for (ch in 'a'..'z') {
+for (ch in ('a'..'z') + '-') {
 val key = PREF_LONGPRESS_PREFIX + ch
 val value = if (prefs.contains(key)) prefs.getString(key, "")
 else DEFAULT_LONG_PRESS[ch]
@@ -880,12 +880,19 @@ longPressLabel = longPressMap[ch])
 // POBox Touch 6.2: a long-vowel key closes the second
 // row. In the romaji pattern the long vowel is '-'
 // (the dictionary readings use it too: ka-do), and
-// Roma2Kana renders it as ー. A long press gives the
-// half-width slash, as on Gboard's key of the same
-// place; the key is not a letter, so the assignment
-// is fixed here rather than in the settings screen.
-flickKey(label = "ー", flickLabel = null, onTap = { onLetter('-')},
-onLongPress = { insertLiteral("/")}, longPressLabel = "/")
+// Roma2Kana renders it as ー. Its long press gives
+// the half-width slash by default, as on Gboard's key
+// of the same place; the key is not a letter, but its
+// assignment lives in the same map under '-' and is
+// customisable in the settings screen like the
+// letters' (and shown on the key face the same way).
+val choonLongPress = longPressMap['-']
+flickKey(
+label = if (choonLongPress != null)
+keyLabelWithHint("ー", choonLongPress) else "ー",
+flickLabel = null, onTap = { onLetter('-')},
+onLongPress = longPressActionFor('-'),
+longPressLabel = choonLongPress)
 .also { letterKeyViews['-'] = it}
 }
 })
@@ -2954,7 +2961,7 @@ val DEFAULT_LONG_PRESS: Map<Char, String> = mapOf(
 'a' to "@", 's' to "#", 'd' to "¥", 'f' to "_", 'g' to "&",
 'h' to "-", 'j' to "+", 'k' to "(", 'l' to ")",
 'z' to "*", 'x' to "\"", 'c' to "'", 'v' to ":", 'b' to ";",
-'n' to "!", 'm' to "?"
+'n' to "!", 'm' to "?", '-' to "/"
 )
 
 /** Full-width katakana -> half-width (dakuten forms become 2 chars). */
