@@ -231,6 +231,8 @@ private var shiftKeyView: TextView? = null
 * Their commit semantics differ (see the two builders). */
 private var jpSpaceKeyView: View? = null
 private var spaceKeyView: View? = null
+private var commaKeyView: TextView? = null
+private var periodKeyView: TextView? = null
 
 /** Bottom-right key (Touch 6.2): state-dependent - 確定
 * while a composition is pending, 改行 when idle. Its label
@@ -927,7 +929,12 @@ plainKey(if (englishMode) "A" else "あ", function = true) { cycleInputMode()}
 bottom.addView(plainKey("123", function = true,
 onLongPress = { showSurface(Surface.SYMBOLS)},
 longPressLabel = "記号") { showSurface(Surface.NUMPAD)})
-bottom.addView(plainKey("、", function = true) { insertLiteral("、")})
+bottom.addView(
+plainKey(if (englishMode) "," else "、", function = true) {
+insertLiteral(if (englishMode) "," else "、")
+}
+.also { commaKeyView = it as TextView}
+)
 bottom.addView(
 // Space key (Japanese mode): a plain space key in the
 // 6.2 layout's candidate slot - tapping it types a
@@ -943,7 +950,12 @@ bottom.addView(
 plainKey("空白", function = true, fitLabel = true) { onSpaceOrCommit()}
 .also { spaceKeyView = it}
 )
-bottom.addView(plainKey("。", function = true) { insertLiteral("。")})
+bottom.addView(
+plainKey(if (englishMode) "." else "。", function = true) {
+insertLiteral(if (englishMode) "." else "。")
+}
+.also { periodKeyView = it as TextView}
+)
 bottom.addView(plainKey("◀", repeatable = true, function = true) { onCursorKey(left = true)})
 bottom.addView(plainKey("▶", repeatable = true, function = true) { onCursorKey(left = false)})
 bottom.addView(
@@ -1394,6 +1406,8 @@ updateAssistKeys()
 private fun updateModeRowKeys() {
 jpSpaceKeyView?.visibility = if (englishMode) View.GONE else View.VISIBLE
 spaceKeyView?.visibility = if (englishMode) View.VISIBLE else View.GONE
+commaKeyView?.text = if (englishMode) "," else "、"
+periodKeyView?.text = if (englishMode) "." else "。"
 updateShiftKey()
 }
 
