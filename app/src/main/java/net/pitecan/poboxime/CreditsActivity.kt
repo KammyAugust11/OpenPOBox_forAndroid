@@ -60,7 +60,7 @@ https://github.com/google/mozc
 文章変換エンジン（pbconv）と変換辞書（pblex）の実装には Fable の協力を得ました。
 
 ■ 開発
-KammyAugust11 と あんこ
+KammyAugust11 と あんこ（Muse / Meta の AI エージェント）
 
 増井俊之さん、Mozc プロジェクトの皆さん、そして POBox を愛してきたすべての人に感謝します。"""
     }
