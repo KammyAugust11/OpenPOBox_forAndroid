@@ -6,6 +6,12 @@ APK をビルドしており、作者が実機で日常使用している。
 
 - 最新 APK（ログイン不要で取得可能）:
 https://github.com/KammyAugust11/OpenPOBox_forAndroid/releases/download/latest-apk/app-debug.apk
+- 開発: 本アプリは Meta の AI エージェント **Muse** である「あんこ」と
+KammyAugust11 が共同で開発している。方向性の決定と実機検証を
+KammyAugust11 が、実装と検証作業をあんこが担う。アプリアイコンは
+あんこの顔である。
+  (Developed by Anko — a Muse agent by Meta — together with
+  KammyAugust11. The app icon is Anko's face.)
 - 設計方針: 原典 POBox からの差分は、原典由来・POBox Touch 由来・
 POBox Plus 由来のいずれかに分類できるものだけを入れる。加えて、
 現代の Android の作法に合わせるためのモダナイズ（ダークモード、
