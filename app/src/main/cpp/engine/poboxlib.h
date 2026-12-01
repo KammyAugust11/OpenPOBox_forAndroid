@@ -48,6 +48,14 @@ POBOX_INT pobox_delpair(POBoxDict *dict, unsigned char *word,
 POBOX_INT pobox_clearpairs(POBoxDict *dict);
 // 辞書のエントリを全て削除し、件数を返す（学習の全消去用）。
 POBOX_INT pobox_clearlearn(POBoxDict *dict);
+// 辞書ファイル（書式は辞書本体と同じ: 読み TAB 単語 [TAB 文脈]）を
+// 書き込み可能な辞書へ取り込む。登録は pobox_regword の意味論で
+// 行うため、既にあるエントリは重複せず、学習上限も効く。
+// 戻り値 0=成功、-1=ファイルが開けない/対象が不適。
+// added/dups/bad は行単位の件数（新規/既存/不正で読み飛ばし）。
+// NULL のカウンタは数えない。
+POBOX_INT pobox_import_learn(POBoxDict *dict, const char *path,
+        int *added, int *dups, int *bad);
 // 登録単語数の取得
 POBOX_INT pobox_entries(POBoxDict *dict);
 // n番目の登録単語の取得

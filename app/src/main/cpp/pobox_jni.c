@@ -448,6 +448,32 @@ Java_net_pitecan_poboxime_PoBoxEngine_nativeClearLearning(JNIEnv *env, jobject t
 }
 
 /*
+ * Import a learning-dictionary backup file (the format
+ * pobox_save writes: pattern TAB word [TAB context] per line)
+ * into the learning dictionary: the restore half of the
+ * settings backup feature.  Entries already present are not
+ * duplicated (see pobox_import_learn).  Returns an int array
+ * {added, duplicates, skipped}, or NULL when the file cannot
+ * be read.  Persist with nativeSaveLearning.
+ */
+JNIEXPORT jintArray JNICALL
+Java_net_pitecan_poboxime_PoBoxEngine_nativeImportLearning(JNIEnv *env, jobject thiz,
+                                                           jstring path) {
+    if (!initialized || !path) return NULL;
+    const char *p = (*env)->GetStringUTFChars(env, path, NULL);
+    if (!p) return NULL;
+    int added = 0, dups = 0, bad = 0;
+    int rc = pobox_import_learn(&learndic, p, &added, &dups, &bad);
+    (*env)->ReleaseStringUTFChars(env, path, p);
+    if (rc != 0) return NULL;
+    jintArray result = (*env)->NewIntArray(env, 3);
+    if (!result) return NULL;
+    jint vals[3] = { (jint)added, (jint)dups, (jint)bad };
+    (*env)->SetIntArrayRegion(env, result, 0, 3, vals);
+    return result;
+}
+
+/*
  * Progressive romaji -> kana conversion for the composing display,
  * using the engine's own Roma2Kana table and rules so the
  * composing text always matches the kana the engine itself would

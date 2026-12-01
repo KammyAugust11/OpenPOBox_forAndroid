@@ -929,6 +929,100 @@ POBOX_INT pobox_clearlearn(POBoxDict *pbdict)
 	return removed;
 }
 
+//
+//	Import a dictionary file into a writable dictionary: the
+//	learning dictionary's backup/restore path.  The file uses
+//	the dictionary's own line format, and each line is parsed
+//	with the same acceptance rules as the loader in
+//	pobox_usedict() (TAB-separated pattern / word / optional
+//	context, comment and empty lines skipped, an over-long
+//	line dropped whole, fields bounded by MAXWORDLEN and
+//	required to be valid UTF-8).  Accepted lines are
+//	registered with pobox_regword(), so entries already
+//	present are not duplicated (plain pair and context
+//	variant alike), recency is refreshed and the learning
+//	cap drops the oldest entries.  Counts are per input
+//	line.  Returns 0, or -1 when the file cannot be opened
+//	or the target is not a writable standard dictionary.
+//
+POBOX_INT pobox_import_learn(POBoxDict *pbdict, const char *path,
+        int *added, int *dups, int *bad)
+{
+	FILE *f;
+	Dict *dict;
+	char buf[1000];
+	int nadded = 0, ndups = 0, nbad = 0;
+
+	if(added) *added = 0;
+	if(dups) *dups = 0;
+	if(bad) *bad = 0;
+	if(pbdict == NULL || pbdict->readonly ||
+	   pbdict->type != POBOXDICT_STANDARD) return -1;
+	dict = findpbdict(pbdict);
+	if(dict == NULL) return -1;
+	f = fopen(path,"r");
+	if(f == NULL) return -1;
+	while(fgets(buf,sizeof(buf),f)){
+		char *p, *w, *c, *t;
+		size_t len = strlen(buf);
+		int i, exists;
+		if(len > 0 && buf[len-1] != '\n' && !feof(f)){
+			/* Longer than any valid entry: drop the
+			 * whole line, not just its first part. */
+			int ch;
+			while((ch = fgetc(f)) != EOF && ch != '\n');
+			nbad++;
+			continue;
+		}
+		while(len > 0 && (buf[len-1] == '\n' || buf[len-1] == '\r'))
+			buf[--len] = '\0';
+		if(buf[0] == '#' || buf[0] == '\0') continue;
+		p = buf;
+		w = strchr(p,'\t');
+		if(w == NULL){ nbad++; continue; }
+		*w++ = '\0';
+		c = strchr(w,'\t');
+		if(c){
+			*c++ = '\0';
+			if((t = strchr(c,'\t')) != NULL) *t = '\0';
+			if(*c == '\0') c = NULL;
+		}
+		if(*p == '\0' || *w == '\0'){ nbad++; continue; }
+		if(strlen(p) >= MAXWORDLEN || strlen(w) >= MAXWORDLEN ||
+		   (c && strlen(c) >= MAXWORDLEN)){ nbad++; continue; }
+		if(!utf8_field_ok(p) || !utf8_field_ok(w) ||
+		   (c && !utf8_field_ok(c))){ nbad++; continue; }
+		/* Already present?  Mirror pobox_regword()'s own
+		 * comparisons: a context line matches its exact
+		 * triple, a plain line its context-free pair. */
+		exists = 0;
+		for(i=0;i<dict->nentries;i++){
+			DicEntry *e = &(dict->entry[i]);
+			if(strcmp(e->pat,p) != 0 || strcmp(e->word,w) != 0)
+				continue;
+			if(c){
+				if(e->context &&
+				   strcmp(e->context,c) == 0){ exists = 1; break; }
+			}
+			else {
+				if(e->context == NULL ||
+				   *(e->context) == '\0'){ exists = 1; break; }
+			}
+		}
+		if(exists){ ndups++; continue; }
+		if(pobox_regword(pbdict,(UCHAR*)w,(UCHAR*)p,
+		                 (UCHAR*)(c ? c : "")) == 0)
+			nadded++;
+		else
+			nbad++;
+	}
+	fclose(f);
+	if(added) *added = nadded;
+	if(dups) *dups = ndups;
+	if(bad) *bad = nbad;
+	return 0;
+}
+
 /////////////////////////////////////////////////////////////////
 //
 //	Read-only dictionary access for the sentence converter
