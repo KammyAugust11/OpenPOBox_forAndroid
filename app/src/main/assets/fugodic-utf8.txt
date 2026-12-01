@@ -235685,3 +235685,16 @@ yukemurinosyou	湯けむりの庄
 yumean	夢庵
 zyonasan	ジョナサン
 zyori-pasuta	ジョリーパスタ
+hakoneyuryou	箱根湯寮
+koronanoyu	コロナの湯
+man'youkurabu	万葉倶楽部
+manyoukurabu	万葉倶楽部
+naniwanoyu	なにわの湯
+ooedoonsenmonogatari	大江戸温泉物語
+rakutenchisupa	楽天地スパ
+rakutentisupa	楽天地スパ
+sayanoyudokoro	さやの湯処
+supamettsa	スパメッツァ
+supawa-rudo	スパワールド
+teineonsenhonoka	ていね温泉ほのか
+teruma-yu	テルマー湯
