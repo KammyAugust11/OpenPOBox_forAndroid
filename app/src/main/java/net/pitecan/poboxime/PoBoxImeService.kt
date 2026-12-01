@@ -1668,6 +1668,18 @@ updateShiftKey()
 /** Cursor keys: move the text cursor in the editor. */
 private fun onCursorKey(left: Boolean) {
 dismissPunctVariants()
+if (left && composing.isNotEmpty()) {
+val offset = cursorKanaOffset
+if (offset != null && offset <= 0) {
+// The cursor is already at the composition's start.
+// One more step left leaves the composing region into
+// text that is already committed, and editors commit
+// or break the composition when the selection exits
+// it - the mirror image of the fix55 right-edge guard.
+// Stop at the boundary.
+return
+}
+}
 if (!left && composing.isNotEmpty()) {
 val offset = cursorKanaOffset
 if (offset != null && offset >= displayComposing().length) {
