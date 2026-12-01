@@ -1371,7 +1371,7 @@ private fun onLetter(ch: Char) {
 // the state resets below; the apostrophe separator
 // reaches this path too (onLetterLongPress forwards to
 // onLetter), so it inserts at the cursor as well.
-val split = if (englishMode) null else computeSplit()
+val split = if (englishMode) null else computeSplit() ?: frontSplit()
 // Whether the head came from the insertion anchor (this
 // letter continues one just inserted mid-composition) -
 // read before the cursor state is reset below.
@@ -1419,8 +1419,13 @@ val newHead = head + ch
 // The romaji of head and tail must not fuse across the
 // insertion point (kan + no -> かんお, a + kiu -> あきう).
 // Where they would, an apostrophe - the separator
-// Roma2Kana already honours - keeps them apart.
-val sep = if (PoBoxEngine.roma2KanaFinal(newHead + tail) !=
+// Roma2Kana already honours - keeps them apart. At the
+// very front (empty head) there is no left reading to
+// protect: the letter simply prepends to the romaji
+// stream and may fuse with the tail's first mora
+// (h + ondo -> ほんど).
+val sep = if (head.isEmpty()) "" else if (
+PoBoxEngine.roma2KanaFinal(newHead + tail) !=
 PoBoxEngine.roma2KanaFinal(newHead) +
 PoBoxEngine.roma2KanaFinal(tail)) "'" else ""
 composing.setLength(0)
@@ -2508,6 +2513,23 @@ return null
 return CursorSplit(
 pattern.substring(0, boundary.first), boundary.second
 )
+}
+
+/** The split for a letter typed with the cursor parked at
+* the very front of the composition: an empty head.
+* computeSplit() returns null there - at rest, the whole
+* pattern's candidates are the right display - but a typed
+* letter must still go in at the cursor instead of being
+* appended at the tail (fix76). Same guards as
+* computeSplit(): the cursor is tracked at offset 0 and the
+* displayed form is the plain hiragana form. */
+private fun frontSplit(): CursorSplit? {
+if (cursorKanaOffset != 0 || composing.isEmpty()) return null
+val pattern = composing.toString()
+if (pattern.none { it.isLetter() }) return null
+if (displayComposing().length !=
+PoBoxEngine.roma2Kana(pattern).length) return null
+return CursorSplit("", 0)
 }
 
 /**
