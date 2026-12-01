@@ -15,6 +15,22 @@ The data is reduced (rare entries are left out) and re-encoded; see the
 script for the exact rules.  The licences of that data follow.
 
 ------------------------------------------------------------------------
+JMdict (part of app/src/main/assets/fugodic-utf8.txt)
+------------------------------------------------------------------------
+
+A layer of the bundled dictionary (katakana reading -> English word
+pairs for computing terms, 3,465 pairs) was extracted from the JMdict
+dictionary file (the file generated on 2026-12-01) maintained by the
+Electronic Dictionary Research and Development Group (EDRDG):
+https://www.edrdg.org/wiki/JMdict-EDICT_Dictionary_Project.html
+
+Only (reading, word) pairs were extracted from entries whose computing
+sense carries a single-word English gloss; no definitions or other
+text were copied.  The JMdict dictionary file is available under the
+Creative Commons Attribution-ShareAlike 4.0 International licence
+(CC BY-SA 4.0): https://www.edrdg.org/edrdg/licence.html
+
+------------------------------------------------------------------------
 Mozc (LICENSE)
 ------------------------------------------------------------------------
 
