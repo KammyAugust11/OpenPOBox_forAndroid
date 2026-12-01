@@ -10,6 +10,7 @@ import android.inputmethodservice.InputMethodService
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.util.Log
 import android.util.TypedValue
 import android.text.InputType
 import android.text.SpannableString
@@ -81,6 +82,8 @@ import java.io.File
 * only as the QWERTY top-row digit flick above.
 */
 class PoBoxImeService: InputMethodService() {
+
+private val TAG_ENTER = "PoBoxEnter"
 
 private enum class Surface { LETTERS, NUMPAD, SYMBOLS, KAOMOJI}
 
@@ -769,6 +772,7 @@ expandGrid.addView(row)
 }
 
 override fun onStartInput(attribute: EditorInfo?, restarting: Boolean) {
+dumpEditorInfo("onStartInput restarting=$restarting", attribute)
 super.onStartInput(attribute, restarting)
 reloadHapticsPref()
 reloadLongPressPrefs()
@@ -1731,11 +1735,32 @@ private fun updateEnterKey() {
 enterKeyView?.text = if (composing.isNotEmpty()) "確定" else "改行"
 }
 
+private fun dumpEditorInfo(where: String, info: EditorInfo?) {
+if (info == null) {
+Log.d(TAG_ENTER, "$where info=null")
+return
+}
+val opt = info.imeOptions
+Log.d(
+TAG_ENTER,
+"$where pkg=${info.packageName}" +
+" fieldId=${info.fieldId}" +
+" inputType=0x${Integer.toHexString(info.inputType)}" +
+" multiLine=${info.inputType and InputType.TYPE_TEXT_FLAG_MULTI_LINE != 0}" +
+" imeOptions=0x${Integer.toHexString(opt)}" +
+" action=${opt and EditorInfo.IME_MASK_ACTION}" +
+" noEnterAction=${opt and EditorInfo.IME_FLAG_NO_ENTER_ACTION != 0}" +
+" actionId=${info.actionId}" +
+" actionLabel=${info.actionLabel}" +
+" hint=${info.hintText}"
+)
+}
+
 /**
 * Enter delivery. When the editor declares an action
 * (send / go / search / next / done...) and does not set
-* IME_FLAG_NO_ENTER_ACTION, and the field is not
-* multi-line, perform that action: the app asked for it
+* IME_FLAG_NO_ENTER_ACTION, perform that action - even
+* for a multi-line field: the app asked for it
 * (a search box submits, a chat box sends). Otherwise the
 * newline is inserted as text, Gboard-style. A
 * KEYCODE_ENTER key-event pair was tried in between
@@ -1755,30 +1780,55 @@ enterKeyView?.text = if (composing.isNotEmpty()) "確定" else "改行"
 * event, so single-line fields get the KEYCODE_ENTER
 * pair. Multi-line fields keep the committed "\n", for
 * the WebView reason above.
+* fix81: the multi-line exclusion in the action branch
+* is removed. fix80 still failed on-device for the
+* Google search box; the suspected shape (per Fable's
+* analysis, unverified until logcat confirms it) is a
+* field declared multi-line WITH a search action -
+* Chrome's google.com search box is a <textarea> - which
+* fell through to the committed "\n" and swallowed it.
+* The order is now Gboard's: declared action first (any
+* line count), then a key-event Enter for single-line
+* fields via sendDownUpKeyEvents (not a hand-built
+* KeyEvent pair), then the committed "\n" for multi-line
+* fields. finishComposingText() runs first so no
+* composing region survives into the action, and
+* dumpEditorInfo() logs the EditorInfo at onStartInput
+* and in sendEnterKey (tag PoBoxEnter) so a field that
+* still misbehaves identifies itself in logcat.
 */
 private fun sendEnterKey() {
-val ic = currentInputConnection?: return
+val ic = currentInputConnection ?: return
 val info = currentInputEditorInfo
-val options = info?.imeOptions?: 0
+dumpEditorInfo("sendEnterKey", info)
+
+// アプリ側に変換中の範囲が残っていたら先に解除する
+ic.finishComposingText()
+
+val options = info?.imeOptions ?: 0
 val action = options and EditorInfo.IME_MASK_ACTION
-val noEnterAction =
-options and EditorInfo.IME_FLAG_NO_ENTER_ACTION
-val multiLine = info!= null &&
-info.inputType and InputType.TYPE_TEXT_FLAG_MULTI_LINE != 0
-if (info!= null && noEnterAction == 0 &&!multiLine &&
-action!= EditorInfo.IME_ACTION_NONE &&
-action!= EditorInfo.IME_ACTION_UNSPECIFIED
-) {
-ic.performEditorAction(action)
+val noEnterAction = (options and EditorInfo.IME_FLAG_NO_ENTER_ACTION) != 0
+val multiLine = info != null &&
+(info.inputType and InputType.TYPE_TEXT_FLAG_MULTI_LINE) != 0
+val hasAction = action != EditorInfo.IME_ACTION_NONE &&
+action != EditorInfo.IME_ACTION_UNSPECIFIED
+
+// 1) アクション宣言あり かつ NO_ENTER_ACTION なし → 複数行でもアクション実行
+if (info != null && !noEnterAction && hasAction) {
+val ok = ic.performEditorAction(action)
+Log.d(TAG_ENTER, "performEditorAction($action) -> $ok")
 return
 }
+
+// 2) 1行の欄 → Enter キーイベント
 if (!multiLine) {
-ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN,
-KeyEvent.KEYCODE_ENTER))
-ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_UP,
-KeyEvent.KEYCODE_ENTER))
+Log.d(TAG_ENTER, "sendDownUpKeyEvents(ENTER)")
+sendDownUpKeyEvents(KeyEvent.KEYCODE_ENTER)
 return
 }
+
+// 3) 複数行の欄 → 改行文字（経緯2の欄はここに来る）
+Log.d(TAG_ENTER, "commitText(\\n)")
 ic.commitText("\n", 1)
 }
 
