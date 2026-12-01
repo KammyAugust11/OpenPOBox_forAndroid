@@ -2,6 +2,7 @@ package net.pitecan.poboxime
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.Intent
 import android.os.Bundle
 import android.text.Editable
 import android.text.TextWatcher
@@ -14,6 +15,7 @@ import android.widget.LinearLayout
 import android.widget.ListView
 import android.widget.TextView
 import android.widget.Toast
+import java.io.File
 import java.util.Locale
 
 /**
@@ -135,6 +137,27 @@ class UserDictActivity : Activity() {
         })
         layout.addView(manageRow)
 
+        // ---- learning backup (export / import) ----
+        val backupRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = rowParams(pad / 2)
+        }
+        backupRow.addView(Button(this).apply {
+            text = "学習辞書を書き出し"
+            layoutParams = LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f
+            )
+            setOnClickListener { exportLearning() }
+        })
+        backupRow.addView(Button(this).apply {
+            text = "学習辞書を読み込み"
+            layoutParams = LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f
+            )
+            setOnClickListener { confirmImport() }
+        })
+        layout.addView(backupRow)
+
         // ---- filter + list ----
         filterInput = EditText(this).apply {
             hint = "絞り込み（読み・単語）"
@@ -246,6 +269,96 @@ class UserDictActivity : Activity() {
             }
             .setNegativeButton("キャンセル", null)
             .show()
+    }
+
+    /** Export the learning dictionary (its own file format,
+     * which the import reads back) to a user-chosen document,
+     * so the learned words survive a device change. */
+    private fun exportLearning() {
+        if (!ready) return
+        PoBoxEngine.saveLearning()
+        val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "text/plain"
+            putExtra(Intent.EXTRA_TITLE, "pobox-learndic.tsv")
+        }
+        startActivityForResult(intent, REQ_EXPORT)
+    }
+
+    /** Import a learning-dictionary backup: the current
+     * learning is kept; only entries not yet present are
+     * added. */
+    private fun confirmImport() {
+        if (!ready) return
+        AlertDialog.Builder(this)
+            .setMessage("学習辞書のバックアップファイルを読み込みます。今の学習は残り、まだ無いエントリだけが追加されます。")
+            .setPositiveButton("ファイルを選ぶ") { _, _ ->
+                val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type = "*/*"
+                }
+                startActivityForResult(intent, REQ_IMPORT)
+            }
+            .setNegativeButton("キャンセル", null)
+            .show()
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        val uri = data?.data
+        if (resultCode != RESULT_OK || uri == null) return
+        when (requestCode) {
+            REQ_EXPORT -> Thread {
+                val ok = runCatching {
+                    val src = PoBoxEngine.prepareDictFiles(this).learn
+                    contentResolver.openOutputStream(uri)?.use { out ->
+                        src.inputStream().use { input -> input.copyTo(out) }
+                    } ?: error("no output stream")
+                }.isSuccess
+                runOnUiThread {
+                    Toast.makeText(
+                        this,
+                        if (ok) "学習辞書を書き出しました" else "書き出しに失敗しました",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }.start()
+            REQ_IMPORT -> Thread {
+                val tmp = File(cacheDir, "learndic-import.tsv")
+                val copied = runCatching {
+                    contentResolver.openInputStream(uri)?.use { input ->
+                        tmp.outputStream().use { output -> input.copyTo(output) }
+                    } ?: error("no input stream")
+                }.isSuccess
+                val counts = if (copied) {
+                    PoBoxEngine.importLearning(tmp.absolutePath)
+                } else {
+                    null
+                }
+                if (counts != null) PoBoxEngine.saveLearning()
+                tmp.delete()
+                runOnUiThread {
+                    if (counts != null) {
+                        reload()
+                        Toast.makeText(
+                            this,
+                            "読み込みました：追加${counts[0]}件・既存${counts[1]}件・対象外${counts[2]}件",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    } else {
+                        Toast.makeText(
+                            this, "読み込みに失敗しました",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                }
+            }.start()
+        }
+    }
+
+    companion object {
+        private const val REQ_EXPORT = 1
+        private const val REQ_IMPORT = 2
     }
 
     private fun applyFilter() {

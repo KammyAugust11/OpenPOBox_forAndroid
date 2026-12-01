@@ -923,6 +923,22 @@ object PoBoxEngine {
     }
 
     /**
+     * Import a learning-dictionary backup file (the format
+     * the dictionary itself is stored in: reading TAB word
+     * [TAB context] per line) into the learning dictionary.
+     * Entries already present are not duplicated. Returns
+     * intArrayOf(added, duplicates, skipped), or null when
+     * the file cannot be read. The caller persists with
+     * [saveLearning].
+     */
+    fun importLearning(path: String): IntArray? {
+        if (!isInitialized) return null
+        val counts = nativeImportLearning(path)
+        if (counts != null && counts[0] > 0) clearExactCache()
+        return counts
+    }
+
+    /**
      * Write the learning dictionary to disk if anything was
      * learned since the last save. The engine used to save it
      * only in [close], i.e. from the service's onDestroy, which
@@ -982,6 +998,7 @@ object PoBoxEngine {
     private external fun nativeDeleteLearnPair(word: ByteArray, pattern: ByteArray): Int
     private external fun nativeClearPairs(): Int
     private external fun nativeClearLearning(): Int
+    private external fun nativeImportLearning(path: String): IntArray?
     private external fun nativeRoma2Kana(romaji: ByteArray): ByteArray?
     private external fun nativeSetContext(word: ByteArray)
     private external fun nativeClearContext()
