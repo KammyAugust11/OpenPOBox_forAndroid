@@ -1747,6 +1747,14 @@ enterKeyView?.text = if (composing.isNotEmpty()) "確定" else "改行"
 * failure that motivated the key events was in hindsight
 * the 24dp flick threshold: the newline flick never fired
 * at all. The threshold is 12dp now.)
+* fix80: the fallback now splits by line count. A
+* single-line field that declares no action swallows a
+* committed "\n" (it has nowhere to put a newline), so
+* the tap read as a no-op - a Google search box was the
+* reported case. Such fields listen for a real Enter key
+* event, so single-line fields get the KEYCODE_ENTER
+* pair. Multi-line fields keep the committed "\n", for
+* the WebView reason above.
 */
 private fun sendEnterKey() {
 val ic = currentInputConnection?: return
@@ -1762,6 +1770,13 @@ action!= EditorInfo.IME_ACTION_NONE &&
 action!= EditorInfo.IME_ACTION_UNSPECIFIED
 ) {
 ic.performEditorAction(action)
+return
+}
+if (!multiLine) {
+ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN,
+KeyEvent.KEYCODE_ENTER))
+ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_UP,
+KeyEvent.KEYCODE_ENTER))
 return
 }
 ic.commitText("\n", 1)
