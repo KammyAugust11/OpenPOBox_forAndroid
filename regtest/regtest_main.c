@@ -4,10 +4,28 @@
  * fixed query set (queries.tsv) against the bundled dictionary,
  * recording ordered candidate lists and timings as a JSON snapshot.
  * Design: Amazon Quick deep-job consult 2026-12-02 (stage 1:
- * driver skeleton + snapshot writing; diffing arrives in stage 3).
+ * driver skeleton + snapshot writing; stage 3: diff tool).
  *
- * Exit codes: 0 ok / 1 candidate diff (stage 3) / 2 timing
- * regression (stage 3) / 3 infrastructure failure / 64 usage error.
+ * Stage 3 (--mode run): after running all queries, load the
+ * baseline snapshot (--baseline, default
+ * regtest/snapshot/main_dict.json) and compare. Dictionary /
+ * lexicon identity (sha256) is checked first: a mismatch is an
+ * infrastructure failure, never a diff result. Per query, a
+ * differing candidate set is a SET change, the same set in a
+ * different order is an ORDER change, and a query present on
+ * only one side counts as a SET change. Timing is compared
+ * median-to-median (median_of convention: first sample is
+ * warm-up): per-query soft budget x1.5 (warning only), hard
+ * budget x3 (failure); load timing soft x1.5, hard x2.5.
+ * Timing failures are never retried away.
+ *
+ * Exit codes (run mode): 0 green (warnings allowed) / 1 any
+ * candidate SET or ORDER change / 2 hard timing regression
+ * (only when there is no SET/ORDER change; exit 1 takes
+ * precedence when both occur) / 3 infrastructure failure
+ * (identity mismatch, unreadable or malformed baseline,
+ * malformed query rows, failed queries) / 64 usage error.
+ * Snapshot mode: 0 ok / 3 infrastructure failure / 64 usage.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -255,8 +273,258 @@ static double median_of(double *v, int n) {
     return m;
 }
 
+/* ---------- baseline snapshot parsing (stage 3 diff) ---------- */
+/* Purpose-built parser for this program's own snapshot JSON.
+ * Strings are unescaped into plain UTF-8 (the writer emits \",
+ * \\ and \uXXXX for control characters) before comparison. */
+
+typedef struct {
+    char *id;
+    char **cands; int ncands;
+    double timing_median; int has_timing;
+} BaseQuery;
+
+#define MAXBASEQUERIES 4096
+static BaseQuery base_queries[MAXBASEQUERIES];
+static int nbase_queries = 0;
+static char base_dict_hash[65] = "", base_lex_hash[65] = "";
+static double base_load_median = 0; static int has_base_load = 0;
+
+static void jp_skip_ws(const char **p) {
+    while (**p == ' ' || **p == '\t' || **p == '\n' || **p == '\r') (*p)++;
+}
+static int jp_hex4(const char *p, unsigned int *out) {
+    unsigned int v = 0;
+    for (int i = 0; i < 4; i++) {
+        char c = p[i]; v <<= 4;
+        if (c >= '0' && c <= '9') v |= (unsigned int)(c - '0');
+        else if (c >= 'a' && c <= 'f') v |= (unsigned int)(c - 'a' + 10);
+        else if (c >= 'A' && c <= 'F') v |= (unsigned int)(c - 'A' + 10);
+        else return -1;
+    }
+    *out = v; return 0;
+}
+static int utf8_encode(char *dst, unsigned int cp) {
+    if (cp < 0x80) { dst[0] = (char)cp; return 1; }
+    if (cp < 0x800) { dst[0] = (char)(0xc0 | (cp >> 6)); dst[1] = (char)(0x80 | (cp & 0x3f)); return 2; }
+    if (cp < 0x10000) { dst[0] = (char)(0xe0 | (cp >> 12)); dst[1] = (char)(0x80 | ((cp >> 6) & 0x3f)); dst[2] = (char)(0x80 | (cp & 0x3f)); return 3; }
+    dst[0] = (char)(0xf0 | (cp >> 18)); dst[1] = (char)(0x80 | ((cp >> 12) & 0x3f));
+    dst[2] = (char)(0x80 | ((cp >> 6) & 0x3f)); dst[3] = (char)(0x80 | (cp & 0x3f)); return 4;
+}
+/* Parse a JSON string at *p (must point at '"'); returns a malloc'd
+ * unescaped UTF-8 string and advances *p past the closing quote,
+ * or NULL on malformed input. */
+static char *jp_parse_string(const char **p) {
+    if (**p != '"') return NULL;
+    (*p)++;
+    size_t cap = 64, len = 0;
+    char *out = malloc(cap);
+    if (!out) return NULL;
+    while (**p && **p != '"') {
+        char tmp[4]; int tn = 0;
+        if (**p == '\\') {
+            (*p)++;
+            switch (**p) {
+                case '"': tmp[tn++] = '"'; break;
+                case '\\': tmp[tn++] = '\\'; break;
+                case '/': tmp[tn++] = '/'; break;
+                case 'b': tmp[tn++] = '\b'; break;
+                case 'f': tmp[tn++] = '\f'; break;
+                case 'n': tmp[tn++] = '\n'; break;
+                case 'r': tmp[tn++] = '\r'; break;
+                case 't': tmp[tn++] = '\t'; break;
+                case 'u': {
+                    unsigned int cp;
+                    if (jp_hex4(*p + 1, &cp) < 0) { free(out); return NULL; }
+                    *p += 4;
+                    if (cp >= 0xd800 && cp <= 0xdbff && (*p)[1] == '\\' && (*p)[2] == 'u') {
+                        unsigned int lo;
+                        if (jp_hex4(*p + 3, &lo) == 0 && lo >= 0xdc00 && lo <= 0xdfff) {
+                            cp = 0x10000 + ((cp - 0xd800) << 10) + (lo - 0xdc00);
+                            *p += 6;
+                        }
+                    }
+                    tn = utf8_encode(tmp, cp);
+                    break;
+                }
+                default: free(out); return NULL;
+            }
+            (*p)++;
+        } else {
+            tmp[tn++] = **p; (*p)++;
+        }
+        if (len + (size_t)tn + 1 > cap) { cap = (cap + (size_t)tn) * 2; out = realloc(out, cap); if (!out) return NULL; }
+        memcpy(out + len, tmp, (size_t)tn); len += (size_t)tn;
+    }
+    if (**p != '"') { free(out); return NULL; }
+    (*p)++;
+    out[len] = 0;
+    return out;
+}
+/* Skip one JSON value (string, number, literal, object, array). */
+static int jp_skip_value(const char **p) {
+    jp_skip_ws(p);
+    if (**p == '"') { char *s = jp_parse_string(p); if (!s) return -1; free(s); return 0; }
+    if (**p == '{' || **p == '[') {
+        char open = **p, close = (open == '{') ? '}' : ']';
+        int depth = 0;
+        while (**p) {
+            if (**p == '"') { char *s = jp_parse_string(p); if (!s) return -1; free(s); continue; }
+            if (**p == open) depth++;
+            else if (**p == close) { depth--; (*p)++; if (depth == 0) return 0; continue; }
+            (*p)++;
+        }
+        return -1;
+    }
+    while (**p && strchr(",}] \t\r\n", **p) == NULL) (*p)++;
+    return 0;
+}
+/* Find "key" after `from`, then parse the string value following
+ * its ':'. Returns 0 on success. */
+static int jp_find_string_after(const char *from, const char *key, char *out, size_t outsz) {
+    const char *k = strstr(from, key);
+    if (!k) return -1;
+    const char *p = strchr(k + strlen(key), ':');
+    if (!p) return -1;
+    p++; jp_skip_ws(&p);
+    char *s = jp_parse_string(&p);
+    if (!s) return -1;
+    snprintf(out, outsz, "%s", s);
+    free(s);
+    return 0;
+}
+static int jp_find_number_after(const char *from, const char *key, double *out) {
+    const char *k = strstr(from, key);
+    if (!k) return -1;
+    const char *p = strchr(k + strlen(key), ':');
+    if (!p) return -1;
+    p++;
+    char *end = NULL;
+    *out = strtod(p, &end);
+    return end == p ? -1 : 0;
+}
+
+/* Load and parse the baseline snapshot. Returns 0 ok, -1 on any
+ * unreadable/malformed content (an infrastructure failure). */
+static int load_baseline(const char *path) {
+    FILE *f = fopen(path, "rb");
+    if (!f) return -1;
+    fseek(f, 0, SEEK_END);
+    long sz = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    if (sz <= 0) { fclose(f); return -1; }
+    char *buf = malloc((size_t)sz + 1);
+    if (!buf) { fclose(f); return -1; }
+    if (fread(buf, 1, (size_t)sz, f) != (size_t)sz) { free(buf); fclose(f); return -1; }
+    fclose(f);
+    buf[sz] = 0;
+
+    /* Identity blocks: the first "sha256" after each block key. */
+    {
+        const char *blk = strstr(buf, "\"dict_identity\"");
+        if (!blk || jp_find_string_after(blk, "\"sha256\"", base_dict_hash, sizeof(base_dict_hash)) < 0) { free(buf); return -1; }
+        blk = strstr(buf, "\"lexicon_identity\"");
+        if (!blk || jp_find_string_after(blk, "\"sha256\"", base_lex_hash, sizeof(base_lex_hash)) < 0) { free(buf); return -1; }
+        blk = strstr(buf, "\"load_timing\"");
+        if (blk && jp_find_number_after(blk, "\"median_ms\"", &base_load_median) == 0) has_base_load = 1;
+    }
+
+    const char *p = strstr(buf, "\"queries\"");
+    if (!p) { free(buf); return -1; }
+    p = strchr(p, '{');
+    if (!p) { free(buf); return -1; }
+    p++; /* queries object open */
+    jp_skip_ws(&p);
+    if (*p == '}') { free(buf); return 0; }
+    for (;;) {
+        jp_skip_ws(&p);
+        char *id = jp_parse_string(&p);
+        if (!id) { free(buf); return -1; }
+        jp_skip_ws(&p);
+        if (*p != ':') { free(id); free(buf); return -1; }
+        p++; jp_skip_ws(&p);
+        if (*p != '{') { free(id); free(buf); return -1; }
+        p++;
+        if (nbase_queries >= MAXBASEQUERIES) { free(id); free(buf); return -1; }
+        BaseQuery *bq = &base_queries[nbase_queries];
+        memset(bq, 0, sizeof(*bq));
+        bq->id = id;
+        for (;;) {
+            jp_skip_ws(&p);
+            if (*p == '}') { p++; break; }
+            char *key = jp_parse_string(&p);
+            if (!key) { free(buf); return -1; }
+            jp_skip_ws(&p);
+            if (*p != ':') { free(key); free(buf); return -1; }
+            p++; jp_skip_ws(&p);
+            if (strcmp(key, "candidates") == 0) {
+                if (*p != '[') { free(key); free(buf); return -1; }
+                p++;
+                int cap = 0;
+                jp_skip_ws(&p);
+                if (*p == ']') { p++; }
+                else for (;;) {
+                    jp_skip_ws(&p);
+                    char *cand = jp_parse_string(&p);
+                    if (!cand) { free(key); free(buf); return -1; }
+                    if (bq->ncands >= cap) { cap = cap ? cap * 2 : 16; bq->cands = realloc(bq->cands, sizeof(char *) * cap); }
+                    bq->cands[bq->ncands++] = cand;
+                    jp_skip_ws(&p);
+                    if (*p == ',') { p++; continue; }
+                    if (*p == ']') { p++; break; }
+                    free(key); free(buf); return -1;
+                }
+            } else if (strcmp(key, "timing_median_ms") == 0) {
+                char *end = NULL;
+                bq->timing_median = strtod(p, &end);
+                if (end == p) { free(key); free(buf); return -1; }
+                bq->has_timing = 1;
+                p = end;
+            } else {
+                if (jp_skip_value(&p) < 0) { free(key); free(buf); return -1; }
+            }
+            free(key);
+            jp_skip_ws(&p);
+            if (*p == ',') { p++; continue; }
+            if (*p == '}') { p++; break; }
+            free(buf); return -1;
+        }
+        nbase_queries++;
+        jp_skip_ws(&p);
+        if (*p == ',') { p++; continue; }
+        if (*p == '}') break;
+        free(buf); return -1;
+    }
+    free(buf);
+    return 0;
+}
+
+static BaseQuery *find_base_query(const char *id) {
+    for (int i = 0; i < nbase_queries; i++)
+        if (strcmp(base_queries[i].id, id) == 0) return &base_queries[i];
+    return NULL;
+}
+
+static int cmp_strp(const void *a, const void *b) {
+    return strcmp(*(char *const *)a, *(char *const *)b);
+}
+/* 1 if the two candidate lists hold the same multiset of strings. */
+static int same_candidate_set(char **a, int na, char **b, int nb) {
+    if (na != nb) return 0;
+    if (na == 0) return 1;
+    char **sa = malloc(sizeof(char *) * na), **sb = malloc(sizeof(char *) * nb);
+    memcpy(sa, a, sizeof(char *) * na); memcpy(sb, b, sizeof(char *) * nb);
+    qsort(sa, na, sizeof(char *), cmp_strp);
+    qsort(sb, nb, sizeof(char *), cmp_strp);
+    int eq = 1;
+    for (int i = 0; i < na; i++) if (strcmp(sa[i], sb[i]) != 0) { eq = 0; break; }
+    free(sa); free(sb);
+    return eq;
+}
+
 int main(int argc, char **argv) {
     const char *dict_path = NULL, *lex_path = NULL, *queries_path = NULL, *out_path = NULL;
+    const char *baseline_path = "regtest/snapshot/main_dict.json";
     const char *mode = "run";
     int repeat = 7;
     for (int i = 1; i < argc; i++) {
@@ -264,12 +532,13 @@ int main(int argc, char **argv) {
         else if (strcmp(argv[i], "--lexicon") == 0 && i + 1 < argc) lex_path = argv[++i];
         else if (strcmp(argv[i], "--queries") == 0 && i + 1 < argc) queries_path = argv[++i];
         else if (strcmp(argv[i], "--out") == 0 && i + 1 < argc) out_path = argv[++i];
+        else if (strcmp(argv[i], "--baseline") == 0 && i + 1 < argc) baseline_path = argv[++i];
         else if (strcmp(argv[i], "--mode") == 0 && i + 1 < argc) mode = argv[++i];
         else if (strcmp(argv[i], "--repeat") == 0 && i + 1 < argc) repeat = atoi(argv[++i]);
         else { fprintf(stderr, "regtest: bad argument %s\n", argv[i]); return 64; }
     }
     if (!dict_path || !queries_path || !out_path) {
-        fprintf(stderr, "usage: regtest_bin --dict PATH [--lexicon PATH] --queries PATH --mode run|snapshot --out PATH [--repeat N]\n");
+        fprintf(stderr, "usage: regtest_bin --dict PATH [--lexicon PATH] --queries PATH --mode run|snapshot --out PATH [--baseline PATH] [--repeat N]\n");
         return 64;
     }
     if (parse_queries(queries_path) < 0) {
@@ -313,6 +582,7 @@ int main(int argc, char **argv) {
         if (queries[i].ncands < 0) { failed++; }
     }
 
+    int run_exit = 0;
     if (strcmp(mode, "snapshot") == 0) {
         FILE *f = fopen(out_path, "w");
         if (!f) { perror("snapshot out"); return 3; }
@@ -348,7 +618,7 @@ int main(int argc, char **argv) {
         printf("regtest: snapshot written: %d queries, dict entries=%d, load=%.1fms\n",
                nqueries, entries, load_ms);
     } else {
-        /* Stage 1 run mode: print results (diffing arrives in stage 3). */
+        /* Stage 3 run mode: print results, then diff vs baseline. */
         printf("regtest: %d queries, dict entries=%d, load=%.1fms, lexicon entries=%d\n",
                nqueries, entries, load_ms, lex_entries);
         for (int i = 0; i < nqueries; i++) {
@@ -358,11 +628,115 @@ int main(int argc, char **argv) {
                    median_of(q->samples, q->nsamples));
             for (int j = 0; j < q->ncands && j < 8; j++) printf("    %d: %s\n", j, q->cands[j]);
         }
+
+        if (load_baseline(baseline_path) < 0) {
+            fprintf(stderr, "INFRASTRUCTURE: cannot read or parse baseline snapshot %s\n", baseline_path);
+            unlink(learnpath);
+            return 3;
+        }
+        /* Identity first: a different dictionary or lexicon is an
+         * infrastructure failure, not a diff result. */
+        if (strcmp(base_dict_hash, dict_hash) != 0 || strcmp(base_lex_hash, lex_hash) != 0) {
+            fprintf(stderr, "INFRASTRUCTURE: dictionary identity mismatch (baseline dict sha256=%s lexicon sha256=%s; current dict sha256=%s lexicon sha256=%s)\n",
+                    base_dict_hash, base_lex_hash, dict_hash, lex_hash);
+            unlink(learnpath);
+            return 3;
+        }
+        if (malformed > 0 || failed > 0) {
+            fprintf(stderr, "regtest: %d malformed rows, %d failed queries\n", malformed, failed);
+            unlink(learnpath);
+            return 3;
+        }
+
+        int n_set = 0, n_order = 0, n_twarn = 0, n_thard = 0;
+        printf("regtest diff vs baseline %s:\n", baseline_path);
+
+        /* Load timing: soft x1.5 warning, hard x2.5 failure. */
+        if (has_base_load && base_load_median > 0) {
+            double ratio = load_ms / base_load_median;
+            if (ratio > 2.5) {
+                printf("TIMING HARD FAILURE [load]: load median %.3fms vs baseline %.3fms (x%.2f > x2.5 hard budget)\n",
+                       load_ms, base_load_median, ratio);
+                n_thard++;
+            } else if (ratio > 1.5) {
+                printf("TIMING WARNING [load]: load median %.3fms vs baseline %.3fms (x%.2f > x1.5 soft budget)\n",
+                       load_ms, base_load_median, ratio);
+                n_twarn++;
+            }
+        }
+
+        for (int i = 0; i < nqueries; i++) {
+            Query *q = &queries[i];
+            BaseQuery *bq = find_base_query(q->id);
+            if (!bq) {
+                printf("SET CHANGE [%s]: query missing from baseline (%d candidates now)\n", q->id, q->ncands);
+                n_set++;
+                continue;
+            }
+            int same_order = (q->ncands == bq->ncands);
+            if (same_order)
+                for (int j = 0; j < q->ncands; j++)
+                    if (strcmp(q->cands[j], bq->cands[j]) != 0) { same_order = 0; break; }
+            if (!same_order) {
+                if (same_candidate_set(q->cands, q->ncands, bq->cands, bq->ncands)) {
+                    int first = 0;
+                    while (first < q->ncands && strcmp(q->cands[first], bq->cands[first]) == 0) first++;
+                    printf("ORDER CHANGE [%s]: same %d candidates, different order (first difference at index %d: baseline \"%s\" vs current \"%s\")\n",
+                           q->id, q->ncands, first, bq->cands[first], q->cands[first]);
+                    n_order++;
+                } else {
+                    printf("SET CHANGE [%s]: candidate set differs (baseline %d candidates, current %d candidates)\n",
+                           q->id, bq->ncands, q->ncands);
+                    int shown = 0;
+                    for (int j = 0; j < bq->ncands && shown < 4; j++) {
+                        int found = 0;
+                        for (int k = 0; k < q->ncands; k++) if (strcmp(bq->cands[j], q->cands[k]) == 0) { found = 1; break; }
+                        if (!found) { printf("    removed: \"%s\"\n", bq->cands[j]); shown++; }
+                    }
+                    shown = 0;
+                    for (int j = 0; j < q->ncands && shown < 4; j++) {
+                        int found = 0;
+                        for (int k = 0; k < bq->ncands; k++) if (strcmp(q->cands[j], bq->cands[k]) == 0) { found = 1; break; }
+                        if (!found) { printf("    added: \"%s\"\n", q->cands[j]); shown++; }
+                    }
+                    n_set++;
+                }
+            }
+            /* Timing: median-to-median, soft x1.5, hard x3. */
+            if (bq->has_timing && bq->timing_median > 0) {
+                double fresh = median_of(q->samples, q->nsamples);
+                double ratio = fresh / bq->timing_median;
+                if (ratio > 3.0) {
+                    printf("TIMING HARD FAILURE [%s]: median %.4fms vs baseline %.4fms (x%.2f > x3 hard budget)\n",
+                           q->id, fresh, bq->timing_median, ratio);
+                    n_thard++;
+                } else if (ratio > 1.5) {
+                    printf("TIMING WARNING [%s]: median %.4fms vs baseline %.4fms (x%.2f > x1.5 soft budget)\n",
+                           q->id, fresh, bq->timing_median, ratio);
+                    n_twarn++;
+                }
+            }
+        }
+        for (int i = 0; i < nbase_queries; i++) {
+            if (!find_query(base_queries[i].id)) {
+                printf("SET CHANGE [%s]: query in baseline but missing from current query set (%d candidates in baseline)\n",
+                       base_queries[i].id, base_queries[i].ncands);
+                n_set++;
+            }
+        }
+
+        printf("regtest diff summary: set changes=%d, order changes=%d, timing warnings=%d, timing hard failures=%d\n",
+               n_set, n_order, n_twarn, n_thard);
+        /* Exit 1 (candidate changes) takes precedence over exit 2
+         * (hard timing regression) when both occur. */
+        if (n_set > 0 || n_order > 0) run_exit = 1;
+        else if (n_thard > 0) run_exit = 2;
+        else printf("regtest diff: GREEN\n");
     }
     unlink(learnpath);
-    if (malformed > 0 || failed > 0) {
+    if (strcmp(mode, "snapshot") == 0 && (malformed > 0 || failed > 0)) {
         fprintf(stderr, "regtest: %d malformed rows, %d failed queries\n", malformed, failed);
         return 3;
     }
-    return 0;
+    return run_exit;
 }
