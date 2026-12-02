@@ -407,7 +407,7 @@ class SettingsActivity : Activity() {
         const val LONG_PRESS_DELAY_DEFAULT_MS = 500
 
         // Mirror of the service's LONG_PRESS_DELAY_CHOICES_MS.
-        val LONG_PRESS_DELAY_CHOICES_MS = listOf(300, 400, 500, 650, 800)
+        val LONG_PRESS_DELAY_CHOICES_MS = listOf(150, 200, 250, 300, 400, 500, 650, 800)
 
         // Mirror of the service's DEFAULT_LONG_PRESS (the
         // Gboard long-press map).
