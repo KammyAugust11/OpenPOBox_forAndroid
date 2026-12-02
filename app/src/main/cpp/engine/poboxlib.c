@@ -13,6 +13,7 @@
 #include "asearch.h"
 #include "romakana.h"
 #include "poboxlib.h"
+#include "pblex.h"
 
 /*
 ////////////////////////////////////////////////////////////////////////////////////////////
@@ -42,6 +43,14 @@ static long timeend()
  * already calls them, hence these forward declarations.
  * pobox_normalize_reading() itself is declared in poboxlib.h. */
 static int norm_on(void);
+
+/* 9080X step 8 (branch-only): pblex-cost ranking of predictive
+ * candidates, defined in the ranking section below (it needs
+ * the step-7 romaji parser).  pinned[] marks, per candidate
+ * index, the candidates the context segment added. */
+static void rank_candidates(struct PoBoxSearchContext *ctx, const int *pinned,
+	int exact_end);
+static int rank_on(void);
 
 /* Most entries a writable (learning) dictionary keeps.  Every
  * selection adds up to two entries and nothing ever removed
@@ -1106,6 +1115,13 @@ int pobox_internal_entry(int d, int i, const unsigned char **pat,
 
 #define MAXCANDS 40
 
+/* 9080X step 8: internal collection cap.  A search collects
+ * up to this many candidates so the pblex-cost ranking (see
+ * rank_candidates) has something to rank; the list is then
+ * truncated back to MAXCANDS before search_impl returns, so
+ * every consumer still sees at most MAXCANDS candidates. */
+#define POBOX_COLLECT_MAX 200
+
 //
 //	Search context (parallel-search branch, Phase 1).
 //	Everything pobox_search() used to keep in file-static variables
@@ -1115,8 +1131,8 @@ int pobox_internal_entry(int d, int i, const unsigned char **pat,
 //	on default_ctx and behaves exactly as before.
 //
 struct PoBoxSearchContext {
-	UCHAR *cands[MAXCANDS];
-	UCHAR *candspat[MAXCANDS];
+	UCHAR *cands[POBOX_COLLECT_MAX];
+	UCHAR *candspat[POBOX_COLLECT_MAX];
 	int ncands;
 	int exact;
 	int approximate;
@@ -1197,11 +1213,30 @@ addcand_ctx(PoBoxSearchContext *ctx, DicEntry *de)
 		if(strcmp(ctx->cands[i],de->word)==0)
 		return 0;
 	}
-	if(ctx->ncands >= MAXCANDS) return -1;	/* the original wrote past the array here */
+	if(ctx->ncands >= POBOX_COLLECT_MAX) return -1;	/* the original wrote past the array here */
 	ctx->cands[ctx->ncands] = strdup(de->word);
 	ctx->candspat[ctx->ncands] = strdup(de->pat);
 	ctx->ncands++;
-	return (ctx->ncands >= MAXCANDS ? -1 : 0);
+	return (ctx->ncands >= POBOX_COLLECT_MAX ? -1 : 0);
+}
+
+/* Drop every candidate from index n on, freeing its strings.
+ * Used to cut a collected list back to MAXCANDS once ranking
+ * (or plain truncation, when ranking is off) is done. */
+static void
+cand_truncate(PoBoxSearchContext *ctx, int n)
+{
+	int i;
+	if(ctx->ncands <= n) return;
+	for(i=n;i<ctx->ncands;i++){
+#ifndef USEGC
+		free(ctx->cands[i]);
+		free(ctx->candspat[i]);
+#endif
+		ctx->cands[i] = NULL;
+		ctx->candspat[i] = NULL;
+	}
+	ctx->ncands = n;
 }
 
 static int
@@ -1437,7 +1472,7 @@ scan_sequential(PoBoxSearchContext *ctx, Dict *dict, ScanJob *job,
 	dict_head_refresh(dict);
 	if(dict->head_valid && segkind == SEG_CONTEXT){
 		for(k=0;k< dict->nctx;k++){
-			if(ctx->ncands >= MAXCANDS) break;
+			if(ctx->ncands >= POBOX_COLLECT_MAX) break;
 			i = dict->ctxlist[k];
 			if(entry_matches(job,&(dict->entry[i])))
 				addcand_ctx(ctx,&(dict->entry[i]));
@@ -1455,7 +1490,7 @@ scan_sequential(PoBoxSearchContext *ctx, Dict *dict, ScanJob *job,
 			const UCHAR *h = dict->head;
 			int n = dict->nentries, ncls = hf.ncls;
 			for(i=0;i<n;i++,h+=2){
-				if(segkind != SEG_ALL && ctx->ncands >= MAXCANDS) break;
+				if(segkind != SEG_ALL && ctx->ncands >= POBOX_COLLECT_MAX) break;
 				if(h[0] != 0){
 					if(h[1] != 0){
 						if(!hf.alive2[hf.cls[h[0]] * ncls + hf.cls[h[1]]])
@@ -1470,7 +1505,7 @@ scan_sequential(PoBoxSearchContext *ctx, Dict *dict, ScanJob *job,
 		}
 	}
 	for(i=0;i< dict->nentries;i++){
-		if(segkind != SEG_ALL && ctx->ncands >= MAXCANDS) break;
+		if(segkind != SEG_ALL && ctx->ncands >= POBOX_COLLECT_MAX) break;
 		if(entry_matches(job,&(dict->entry[i])))
 			addcand_ctx(ctx,&(dict->entry[i]));
 	}
@@ -1552,6 +1587,8 @@ search_impl(PoBoxSearchContext *ctx, UCHAR *pat)
 
 	Dict *dict;
 	DicEntry de;
+	int ctxpin[POBOX_COLLECT_MAX];
+	int exact_end = 0;
 
 
 	if(pat == NULL || strlen(pat) > 100)
@@ -1564,6 +1601,13 @@ search_impl(PoBoxSearchContext *ctx, UCHAR *pat)
 	}
 #endif
 	ctx->ncands = 0;
+
+	/* 9080X step 8: indices of candidates the context
+	 * (tsunagari) segment adds; rank_candidates pins them. */
+	{
+		int k;
+		for(k=0;k<POBOX_COLLECT_MAX;k++) ctxpin[k] = 0;
+	}
 
 	kanjipat = (*pat & 0x80 ? 1 : 0);
 
@@ -1585,17 +1629,19 @@ search_impl(PoBoxSearchContext *ctx, UCHAR *pat)
 	}
 
 	// First, search every dictionary without ambiguity
-	for(dicno=0;dicno<ndictionaries && ctx->ncands < MAXCANDS; dicno++){
+	for(dicno=0;dicno<ndictionaries && ctx->ncands < POBOX_COLLECT_MAX; dicno++){
 		dict = &(dictionaries[dicno]);
 		if(dict->poboxdict->type == POBOXDICT_STANDARD){
 			// Build the search pattern for asearch
 			sprintf(searchpat,"%s%s",pat,ctx->exact ? "" : " ");
 			// Example-sentence (context) search
 			if(clen = strlen(ctx->context)){
+				int before = ctx->ncands;
 				scan_segment(ctx,dict,searchpat,0,SEG_CONTEXT,kanjipat);
+				for(i=before;i<ctx->ncands;i++) ctxpin[i] = 1;
 			}
 			// Word search
-			if(ctx->ncands < MAXCANDS){
+			if(ctx->ncands < POBOX_COLLECT_MAX){
 				scan_segment(ctx,dict,searchpat,0,SEG_WORD,kanjipat);
 			}
 		}
@@ -1605,7 +1651,7 @@ search_impl(PoBoxSearchContext *ctx, UCHAR *pat)
 			if(saryer_search(dict->saryer,searchpat)) {
 				gchar *line, *s;
 				saryer_sort_occurrences(dict->saryer);
-				for(;(line = saryer_get_next_line(dict->saryer)) && ctx->ncands < MAXCANDS;){
+				for(;(line = saryer_get_next_line(dict->saryer)) && ctx->ncands < POBOX_COLLECT_MAX;){
 					de.pat = line;
 					for(s = line;*s && *s != '\t';s++);
 					*s++ = '\0';
@@ -1624,7 +1670,7 @@ search_impl(PoBoxSearchContext *ctx, UCHAR *pat)
 			sprintf(searchpat,"%s%s",pat,ctx->exact ? "\t" : "");
 			if(lookup_search(dict->lookup,searchpat)){
 				char *line, *s;
-				for(;(line = lookup_get_next_line(dict->lookup)) && ctx->ncands < MAXCANDS;){
+				for(;(line = lookup_get_next_line(dict->lookup)) && ctx->ncands < POBOX_COLLECT_MAX;){
 					de.pat = line;
 					for(s = line;*s && *s != '\t';s++);
 					*s++ = '\0';
@@ -1640,8 +1686,14 @@ search_impl(PoBoxSearchContext *ctx, UCHAR *pat)
 #endif
 	}
 
+	/* 9080X step 8: everything collected up to here came
+	 * from the exact (mismatch-0) segments; the approximate
+	 * segment, the okurigana segment and the kana fallback
+	 * below form the second ranking group. */
+	exact_end = ctx->ncands;
+
 	// Approximate search
-	for(dicno=0;dicno<ndictionaries && ctx->ncands < MAXCANDS; dicno++){
+	for(dicno=0;dicno<ndictionaries && ctx->ncands < POBOX_COLLECT_MAX; dicno++){
 		dict = &(dictionaries[dicno]);
 		if(dict->poboxdict->type == POBOXDICT_STANDARD){
 			/* Rebuild the search pattern per dictionary: the
@@ -1652,7 +1704,7 @@ search_impl(PoBoxSearchContext *ctx, UCHAR *pat)
 			 * hits then suppress the okurigana search). */
 			sprintf(searchpat,"%s%s",pat,ctx->exact ? "" : " ");
 			if(approx_pass_enabled){
-				for(m=1;ctx->ncands< MAXCANDS && m< 2;m++){
+				for(m=1;ctx->ncands< POBOX_COLLECT_MAX && m< 2;m++){
 					scan_segment(ctx,dict,searchpat,m,SEG_WORD,kanjipat);
 				}
 			}
@@ -1672,6 +1724,9 @@ search_impl(PoBoxSearchContext *ctx, UCHAR *pat)
 		}
 	}
 
+	/* Deliberately still MAXCANDS, not the collect cap: the
+	 * kana fallback trio is only offered when the result list
+	 * is short, exactly as before step 8. */
 	if(ctx->ncands+3 < MAXCANDS){
 		Roma2Kana(pat,kana,rktable);
 		de.pat = pat;
@@ -1686,6 +1741,17 @@ search_impl(PoBoxSearchContext *ctx, UCHAR *pat)
 		de.word = pat;
 		addcand_ctx(ctx,&de);
 	}
+
+	/* 9080X step 8: rank the collected candidates by pblex
+	 * unigram cost (rank_candidates truncates to MAXCANDS).
+	 * When ranking is off or the lexicon is not loaded, plain
+	 * truncation reproduces the historical first-MAXCANDS
+	 * list exactly.  rank_on()/pblex_ready() are resolved in
+	 * the ranking section below. */
+	if(rank_on() && pblex_ready())
+		rank_candidates(ctx,ctxpin,exact_end);
+	else
+		cand_truncate(ctx,MAXCANDS);
 
 	return ctx->ncands;
 }
@@ -1844,6 +1910,240 @@ norm_roma_to_kana(const UCHAR *in, int inlen, UCHAR *kana, int kanacap)
 		return -1;
 	}
 	return o;
+}
+
+/////////////////////////////////////////////////////////////////
+//
+//	9080X step 8: pblex-cost ranking of predictive candidates
+//	(BRANCH-ONLY).
+//
+//	search_impl used to return candidates in raw dictionary
+//	scan order, which is a 2001-era priority list: for "deta"
+//	the verb form 出た and its inflections fill the top and
+//	データ sits at #27.  The conversion lexicon (pblex) knows
+//	how common each word actually is, so once collection (up
+//	to POBOX_COLLECT_MAX candidates) finishes, the list is
+//	reordered by unigram cost before being truncated back
+//	to MAXCANDS:
+//
+//	  1. pinned candidates, in their original relative
+//	     order: the ones the context (tsunagari) segment
+//	     added (pinned[] from search_impl) and the ones
+//	     whose (pattern, word) pair is in the learning
+//	     dictionary (dictionaries[0]) - what the user was
+//	     taught must not be demoted by a frequency table;
+//	  2. the rest, stable-sorted by pblex unigram cost
+//	     ascending (lower cost = more frequent = earlier),
+//	     but separately within the exact-segment group and
+//	     the approximate/fallback group (exact_end from
+//	     search_impl): candidates with no lexicon entry
+//	     keep their scan order and go after every costed
+//	     candidate of their group.
+//
+//	The group split in (2) preserves a precedence the
+//	original MAXCANDS cap enforced implicitly: approximate
+//	(1-mismatch) candidates only ever surfaced when the
+//	exact segment had not filled the list, and never ahead
+//	of an exact candidate.  A flat cost sort inverts that:
+//	1-mismatch guesses are ordinary frequent words (彼ら,
+//	reading karera, costs 1557 against カメラ's 3484;
+//	なん/かな from the "pan" approximate scan cost less
+//	than パン), so they displace the word actually typed -
+//	measured on the step-7 baseline, 11 of the 15 katakana
+//	control queries lose their #1 and パン falls out of
+//	the top 40 entirely.  Within each group the cost sort
+//	still does its work (データ, whose dictionary reading
+//	"de-ta" only reaches the query "deta" through the
+//	approximate segment, rises from #27 to the front of
+//	that group).
+//
+//	The cost of a candidate is looked up under its own
+//	pattern: pattern (canonical romaji) -> kana via the
+//	step-7 parser (norm_roma_to_kana, EUC-JP) -> UTF-8 ->
+//	pblex kana codes -> the exact key's entry whose surface
+//	equals the candidate word - the same key-building
+//	approach pbconv.c uses for its lattice nodes.
+//
+//	Switch: default ON, lazily initialized from the
+//	POBOX_RANKING environment variable ("0" = off) on first
+//	use, mirroring POBOX_NORMALIZE; pobox_set_ranking()
+//	overrides it directly.  When the switch is off or
+//	pblex_ready() is false, ranking is a complete no-op
+//	(search_impl only truncates, as before step 8).
+//
+/////////////////////////////////////////////////////////////////
+
+static int rank_flag = -1;
+
+static int
+rank_on(void)
+{
+	if(rank_flag < 0){
+		const char *e = getenv("POBOX_RANKING");
+		rank_flag = (e != NULL && strcmp(e,"0") == 0) ? 0 : 1;
+	}
+	return rank_flag;
+}
+
+void
+pobox_set_ranking(int on)
+{
+	rank_flag = (on ? 1 : 0);
+}
+
+/* pblex unigram cost of candidate idx, or -1 when the
+ * lexicon has no entry for it (pattern unparseable, reading
+ * not a key, or no entry of the key surfaces as the word). */
+static int
+rank_lex_cost(PoBoxSearchContext *ctx, int idx)
+{
+	const UCHAR *pat = ctx->candspat[idx];
+	const UCHAR *word = ctx->cands[idx];
+	UCHAR buf[NORM_MAXIN + 1];
+	UCHAR kana[2 * NORM_MAXIN + 2];
+	UCHAR kana_utf8[3 * 2 * NORM_MAXIN + 2];
+	unsigned char codes[PBLEX_MAXKEY + 1];
+	PbLexRange range;
+	unsigned int first, count;
+	int inlen, klen, nc, i;
+	const UCHAR *p;
+
+	if(pat == NULL || word == NULL) return -1;
+	inlen = strlen((char*)pat);
+	if(inlen == 0 || inlen > NORM_MAXIN) return -1;
+	/* norm_roma_to_kana expects lower-cased input (the
+	 * normalize path lower-cases before parsing, too). */
+	for(i=0;i<inlen;i++){
+		UCHAR c = pat[i];
+		buf[i] = (c >= 'A' && c <= 'Z') ? c - 'A' + 'a' : c;
+	}
+	buf[inlen] = '\0';
+	klen = norm_roma_to_kana(buf,inlen,kana,sizeof(kana));
+	if(klen < 0) return -1;
+	pobox_euc_to_utf8(kana,kana_utf8,sizeof(kana_utf8));
+	/* Kana codes of the UTF-8 kana, as in pbconv.c: every
+	 * kana the converter emits is a 3-byte UTF-8 character;
+	 * anything else (ASCII tail of a partial reading, ...)
+	 * has no lexicon key. */
+	nc = 0;
+	for(p=kana_utf8;*p;p+=3){
+		int c;
+		if(*p < 0x80) return -1;
+		c = pblex_kana_code(p);
+		if(c == 0) return -1;
+		if(nc >= PBLEX_MAXKEY) return -1;
+		codes[nc++] = (unsigned char)c;
+	}
+	if(nc == 0) return -1;
+	pblex_range_all(&range);
+	for(i=0;i<nc;i++){
+		if(!pblex_range_step(&range,codes[i])) return -1;
+	}
+	if(!pblex_range_exact(&range,&first,&count)) return -1;
+	/* Entries of one key are sorted by cost (pblex.h), so
+	 * the first surface match is the cheapest for it. */
+	for(i=0;(unsigned int)i<count;i++){
+		UCHAR wbuf[512];
+		if(pblex_ent_word(first + i,codes,nc,wbuf,sizeof(wbuf)) <= 0)
+			continue;
+		if(strcmp((char*)wbuf,(char*)word) == 0)
+			return pblex_ent_cost(first + i);
+	}
+	return -1;
+}
+
+/* 1 when candidate idx's (pattern, word) pair is an entry of
+ * the learning dictionary (dictionaries[0]).  Linear scan,
+ * skipped when that dictionary is implausibly large (the
+ * learning cap MAXLEARNENTRIES makes >20000 unreachable in
+ * practice; the bound keeps a foreign dictionary 0 cheap). */
+static int
+rank_is_learned(PoBoxSearchContext *ctx, int idx)
+{
+	Dict *d0;
+	int i;
+	if(ndictionaries < 1) return 0;
+	d0 = &(dictionaries[0]);
+	if(d0->nentries > 20000) return 0;
+	for(i=0;i<d0->nentries;i++){
+		DicEntry *e = &(d0->entry[i]);
+		if(e->pat && e->word &&
+		   strcmp(e->pat,(char*)ctx->candspat[idx]) == 0 &&
+		   strcmp(e->word,(char*)ctx->cands[idx]) == 0)
+			return 1;
+	}
+	return 0;
+}
+
+typedef struct {
+	int idx;
+	int pinned;
+	int cost;	/* -1 = no lexicon entry */
+} RankItem;
+
+/* Strict ordering for the non-pinned tail: costed before
+ * uncosted, then cost ascending.  Ties (and the whole
+ * uncosted tail) keep the original order - the insertion
+ * sort below is stable and only moves an item past a
+ * strictly greater one. */
+static int
+rank_item_greater(const RankItem *a, const RankItem *b)
+{
+	if((a->cost < 0) != (b->cost < 0)) return a->cost < 0;
+	if(a->cost < 0) return 0;
+	return a->cost > b->cost;
+}
+
+static void
+rank_candidates(PoBoxSearchContext *ctx, const int *pinned, int exact_end)
+{
+	RankItem items[POBOX_COLLECT_MAX];
+	RankItem sorted[POBOX_COLLECT_MAX];
+	UCHAR *cands[POBOX_COLLECT_MAX];
+	UCHAR *candspat[POBOX_COLLECT_MAX];
+	int n = ctx->ncands, i, j, out, split, g;
+
+	if(n <= 0) return;
+	for(i=0;i<n;i++){
+		items[i].idx = i;
+		items[i].pinned = (pinned[i] || rank_is_learned(ctx,i)) ? 1 : 0;
+		items[i].cost = items[i].pinned ? -1 : rank_lex_cost(ctx,i);
+	}
+	/* Stable partition into sorted[]: pinned candidates
+	 * first, in their original relative order; the tail
+	 * keeps scan order. */
+	out = 0;
+	for(i=0;i<n;i++) if(items[i].pinned) sorted[out++] = items[i];
+	j = out;	/* tail starts here */
+	for(i=0;i<n;i++) if(!items[i].pinned) sorted[out++] = items[i];
+	/* The tail is in scan order, so its exact-segment part
+	 * (original index < exact_end) precedes its approximate
+	 * part; find the split and stable-sort each part by
+	 * cost separately (insertion sort; n <=
+	 * POBOX_COLLECT_MAX keeps this trivially cheap). */
+	split = j;
+	while(split < n && sorted[split].idx < exact_end) split++;
+	for(g=0;g<2;g++){
+		int lo = (g == 0 ? j : split), hi = (g == 0 ? split : n);
+		for(i=lo+1;i<hi;i++){
+			RankItem it = sorted[i];
+			int k;
+			for(k=i-1;k>=lo;k--){
+				if(!rank_item_greater(&sorted[k],&it)) break;
+				sorted[k+1] = sorted[k];
+			}
+			sorted[k+1] = it;
+		}
+	}
+	for(i=0;i<n;i++){
+		cands[i] = ctx->cands[sorted[i].idx];
+		candspat[i] = ctx->candspat[sorted[i].idx];
+	}
+	for(i=0;i<n;i++){
+		ctx->cands[i] = cands[i];
+		ctx->candspat[i] = candspat[i];
+	}
+	cand_truncate(ctx,MAXCANDS);
 }
 
 /* ---- emitter: EUC-JP kana -> canonical romaji ---- */

@@ -85,6 +85,11 @@ void pobox_set_approx_pass(POBOX_INT on);
 // on/off (default ON; env POBOX_NORMALIZE=0 also disables).
 int pobox_normalize_reading(const unsigned char *in, unsigned char *out, int outcap);
 void pobox_set_normalize(int on);
+// 9080X step 8 (branch-only): pblex unigram-cost ranking of
+// predictive-search candidates in pobox_search/pobox_search_ctx
+// (default ON; env POBOX_RANKING=0 also disables).  No-op when
+// the lexicon (pblex.bin) is not loaded.
+void pobox_set_ranking(int on);
 #define POBOX_EXACT 1
 #define POBOX_APPROXIMATE 2
 // コンテクストの指定
