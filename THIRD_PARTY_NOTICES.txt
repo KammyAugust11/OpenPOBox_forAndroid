@@ -37,6 +37,13 @@ readings were expanded with the small-kana spelling variants (toxu /
 tolu / doxu / dolu) that the base romanisation does not generate.  No
 definitions or other text were copied.
 
+A third layer (47,472 pairs) was extracted from the same JMdict file
+on 2026-12-02: a bulk sweep of every katakana word in entries tagged
+with the computing field that the bundled dictionary still lacked
+(7,285 words).  Only the katakana words themselves were taken as
+(reading, word) pairs, with readings expanded by the same small-kana
+spelling variants; no English glosses or other text were copied.
+
 The JMdict dictionary file is available under the
 Creative Commons Attribution-ShareAlike 4.0 International licence
 (CC BY-SA 4.0): https://www.edrdg.org/edrdg/licence.html
