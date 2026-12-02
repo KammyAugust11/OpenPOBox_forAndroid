@@ -358,6 +358,11 @@ return if (stored in LONG_PRESS_DELAY_CHOICES_MS) stored.toLong()
 else LONG_PRESS_DELAY_MS
 }
 
+/** Reads the fix90 approximate-pass A/B preference. */
+private fun loadApproxPassPref(): Boolean =
+getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+.getBoolean(PREF_APPROX_PASS, true)
+
 /** Reads the long-press assignments: a stored value wins
 * (an empty stored value disables the key), an unset key
 * falls back to the Gboard-style default. */
@@ -483,6 +488,7 @@ applyPalette()
 reloadHapticsPref()
 longPressMap = loadLongPressPrefs()
 longPressDelayMs = loadLongPressDelayPref()
+PoBoxEngine.setApproxPass(loadApproxPassPref())
 PerfStats.attach(getSharedPreferences(PREFS_NAME, MODE_PRIVATE))
 val prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
 directMode = prefs.getBoolean(PREF_DIRECT_MODE, false)
@@ -777,6 +783,7 @@ super.onStartInput(attribute, restarting)
 reloadHapticsPref()
 reloadLongPressPrefs()
 longPressDelayMs = loadLongPressDelayPref()
+PoBoxEngine.setApproxPass(loadApproxPassPref())
 reloadDynamicEnabledPref()
 privateInput = isPrivateField(attribute)
 clearComposing()
@@ -3372,6 +3379,9 @@ const val PREF_LONGPRESS_PREFIX = "longpress_"
 // value is one of LONG_PRESS_DELAY_CHOICES_MS; an absent
 // or out-of-list value falls back to LONG_PRESS_DELAY_MS.
 const val PREF_LONGPRESS_DELAY_MS = "longpress_delay_ms"
+// fix90 A/B: the engine's approximate (1-mismatch) candidate
+// pass; absent = on (historical behaviour).
+const val PREF_APPROX_PASS = "approx_pass"
 val LONG_PRESS_DELAY_CHOICES_MS = listOf(150, 200, 250, 300, 400, 500, 650, 800)
 
 /**

@@ -355,6 +355,12 @@ Java_net_pitecan_poboxime_PoBoxEngine_nativeClearContext(JNIEnv *env, jobject th
 }
 
 JNIEXPORT void JNICALL
+Java_net_pitecan_poboxime_PoBoxEngine_nativeSetApproxPass(JNIEnv *env, jobject thiz,
+                                                          jboolean on) {
+    pobox_set_approx_pass(on ? 1 : 0);
+}
+
+JNIEXPORT void JNICALL
 Java_net_pitecan_poboxime_PoBoxEngine_nativeRegister(JNIEnv *env, jobject thiz,
                                                      jbyteArray word,
                                                      jbyteArray pattern) {

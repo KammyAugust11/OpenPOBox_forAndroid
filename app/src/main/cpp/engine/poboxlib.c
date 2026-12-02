@@ -1126,6 +1126,19 @@ void pobox_searchctx_searchmode(PoBoxSearchContext *ctx, POBOX_INT mode)
 	ctx->approximate = ((mode | POBOX_APPROXIMATE) ? 1 : 0);
 }
 
+/* fix90: runtime gate for the approximate (1-mismatch) scan
+ * pass in search_impl.  Default ON = historical behaviour.
+ * Note: the per-context 'approximate' field set above is a
+ * legacy wart - it is written here but never read anywhere;
+ * the pass gated by this flag is what actually produces
+ * approximate candidates. */
+static int approx_pass_enabled = 1;
+
+void pobox_set_approx_pass(POBOX_INT on)
+{
+	approx_pass_enabled = (on ? 1 : 0);
+}
+
 /* Turn the hiragana of an EUC-JP string into katakana, in place
  * (lead byte A4 -> A5).  This used to be an inline loop stepping
  * two bytes at a time over the whole string - but the string
@@ -1696,8 +1709,10 @@ search_impl(PoBoxSearchContext *ctx, UCHAR *pat, int nthreads)
 			 * spaced form acts as a subsequence query whose
 			 * hits then suppress the okurigana search). */
 			sprintf(searchpat,"%s%s",pat,ctx->exact ? "" : " ");
-			for(m=1;ctx->ncands< MAXCANDS && m< 2;m++){
-				scan_segment(ctx,dict,searchpat,m,SEG_WORD,kanjipat,nthreads);
+			if(approx_pass_enabled){
+				for(m=1;ctx->ncands< MAXCANDS && m< 2;m++){
+					scan_segment(ctx,dict,searchpat,m,SEG_WORD,kanjipat,nthreads);
+				}
 			}
 			// If no candidate was found, change the pattern and retry
 			if(ctx->ncands == 0 && !kanjipat){

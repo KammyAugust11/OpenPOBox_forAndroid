@@ -23,6 +23,13 @@ object PoBoxEngine {
 
     @Volatile
     var isInitialized: Boolean = false
+
+    /**
+     * fix90 A/B setting: whether the engine's approximate
+     * (1-mismatch) candidate pass runs. Remembered here so a
+     * value set before [init] is applied right after it.
+     */
+    private var approxPass: Boolean = true
         private set
 
     /**
@@ -153,6 +160,7 @@ object PoBoxEngine {
         if (isInitialized) {
             indexLearnFile = learnDictFile
             indexMainFile = mainDictFile
+            nativeSetApproxPass(approxPass)
         }
         return isInitialized
     }
@@ -701,6 +709,17 @@ object PoBoxEngine {
      * nativeSelect). Encoded as UTF-8, matching the bundled
      * dictionary's context fields.
      */
+    /**
+     * fix90 A/B: switch the engine's approximate (1-mismatch)
+     * candidate pass on or off. On (the default) is the
+     * historical POBox behaviour; off leaves exact and prefix
+     * matches only. Takes effect from the next search.
+     */
+    fun setApproxPass(on: Boolean) {
+        approxPass = on
+        if (isInitialized) nativeSetApproxPass(on)
+    }
+
     fun setContext(text: String) {
         if (isInitialized) nativeSetContext(text.toByteArray(Charsets.UTF_8))
         clearExactCache()
@@ -1001,6 +1020,7 @@ object PoBoxEngine {
     private external fun nativeImportLearning(path: String): IntArray?
     private external fun nativeRoma2Kana(romaji: ByteArray): ByteArray?
     private external fun nativeSetContext(word: ByteArray)
+    private external fun nativeSetApproxPass(on: Boolean)
     private external fun nativeClearContext()
     private external fun nativeConvert(pattern: ByteArray): Array<ByteArray>?
     private external fun nativeConvertSelect(index: Int)
