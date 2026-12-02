@@ -77,7 +77,7 @@ pbconv.c / pbconv.h 文章変換（本アプリで追加、下記「文章変換
 pblex.c / pblex.h 変換用辞書の読み込み（本アプリで追加）
 app/src/main/assets/README.txt learndic 配置方法
 app/src/main/assets/kaomoji.txt 顔文字パレット用データ (450 件)
-app/src/main/assets/fugodic-utf8.txt 統合辞書 (239,331 件・UTF-8、下記「同梱辞書」)
+app/src/main/assets/fugodic-utf8.txt 統合辞書 (242,192 件・UTF-8、下記「同梱辞書」)
 app/src/main/res/mipmap-* アプリアイコン（あんこの顔）
 app/src/main/assets/pblex.bin 変換用辞書 (713,405 件、下記「変換用辞書」)
 tools/convert_dict_utf8.py 辞書 EUC/SJIS -> UTF-8 変換
@@ -87,7 +87,7 @@ THIRD_PARTY_NOTICES.txt 変換用辞書と同梱辞書の一部レイヤーの�
 
 ## 同梱辞書
 
-同梱の `fugodic-utf8.txt` は以下のソースを統合した **239,331件**
+同梱の `fugodic-utf8.txt` は以下のソースを統合した **242,192件**
 （(読み,単語) の重複排除後、asset 実測）。
 
 | ソース | 追加件数 | 内容 |
@@ -103,6 +103,7 @@ THIRD_PARTY_NOTICES.txt 変換用辞書と同梱辞書の一部レイヤーの�
 | 大手チェーン・銭湯 | 122 | 外食・コンビニ・スーパー等の大手チェーンと、全国のスーパー銭湯 |
 | IT用語英語表記 | 166 | IT 用語の英語表記（coulomb / cron / build / workflow 等）。かな読みからラテン表記が予測・変換の両方で引ける |
 | JMdict 由来 IT 用語 | 3,465 | JMdict（EDRDG、CC BY-SA 4.0）のコンピュータ分野エントリから抽出した（読み，単語）ペア。出典の詳細は `THIRD_PARTY_NOTICES.txt` |
+| JMdict 由来 トゥ/ドゥ外来語 | 2,861 | JMdict（EDRDG、CC BY-SA 4.0）から抽出した、トゥ/ドゥを含む外来語の（読み，単語）ペア。土台辞書にトゥを含む単語が皆無だった穴の補完で、カタカナ表記と英語表記の両方を収録。読みは小書きカナの打ち方バリアント（`toxu` / `tolu` 等）を含む。出典の詳細は `THIRD_PARTY_NOTICES.txt` |
 
 - **読みの表記**: エンジンはローマ字パタンで検索するため、追加辞書の
 かな読みは fugodic の表記ルールに合わせてローマ字化した

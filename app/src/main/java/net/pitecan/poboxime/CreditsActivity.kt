@@ -57,7 +57,7 @@ https://github.com/google/mozc
 日本郵便の郵便番号データ（KEN_ALL）から生成しました。
 
 ■ IT用語の英語表記
-同梱辞書の IT 用語の英語表記の一部は、JMdict（EDRDG）のコンピュータ分野のエントリから抽出した（読み，単語）のペアです。JMdict は Creative Commons Attribution-ShareAlike 4.0 の下で提供されています。
+同梱辞書の IT 用語の英語表記の一部は、JMdict（EDRDG）のコンピュータ分野のエントリから抽出した（読み，単語）のペアです。また、トゥ/ドゥを含む外来語のレイヤー（カタカナ表記と英語表記の両方）も同じ JMdict から抽出しました。JMdict は Creative Commons Attribution-ShareAlike 4.0 の下で提供されています。
 https://www.edrdg.org/wiki/JMdict-EDICT_Dictionary_Project.html
 
 ■ 実装協力

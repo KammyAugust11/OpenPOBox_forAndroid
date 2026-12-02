@@ -26,7 +26,18 @@ https://www.edrdg.org/wiki/JMdict-EDICT_Dictionary_Project.html
 
 Only (reading, word) pairs were extracted from entries whose computing
 sense carries a single-word English gloss; no definitions or other
-text were copied.  The JMdict dictionary file is available under the
+text were copied.
+
+A second layer (2,861 pairs) was extracted from the same JMdict file
+on 2026-12-02: katakana loanwords whose reading contains トゥ or ドゥ,
+a spelling class entirely absent from the base dictionary.  For each
+such entry the katakana word itself and, where the origin word is in
+common use, its English spelling were taken as (reading, word) pairs;
+readings were expanded with the small-kana spelling variants (toxu /
+tolu / doxu / dolu) that the base romanisation does not generate.  No
+definitions or other text were copied.
+
+The JMdict dictionary file is available under the
 Creative Commons Attribution-ShareAlike 4.0 International licence
 (CC BY-SA 4.0): https://www.edrdg.org/edrdg/licence.html
 
