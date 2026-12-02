@@ -36,6 +36,13 @@ static long timeend()
 
 #define MAXWORDLEN 200
 
+/* 9080X experimental reading normalization: switch state and
+ * the canonicalizer are defined in the search section below
+ * (they need rktable); pobox_usedict() above that section
+ * already calls them, hence these forward declarations.
+ * pobox_normalize_reading() itself is declared in poboxlib.h. */
+static int norm_on(void);
+
 /* Most entries a writable (learning) dictionary keeps.  Every
  * selection adds up to two entries and nothing ever removed
  * one, so the dictionary - and with it the cost of every search,
@@ -598,6 +605,36 @@ POBOX_INT pobox_usedict(POBoxDict *pbdict)
 				}
 			}
 #endif
+			/* 9080X experimental normalization (see the
+			 * normalization section below): with the switch
+			 * on, a READ-ONLY dictionary's patterns are
+			 * rewritten to canonical romaji once, here,
+			 * after the load is complete, so every spelling
+			 * variant of a reading reaches its entries.
+			 * Patterns that do not parse as romaji (the
+			 * postal-code digit readings, anything else
+			 * unparseable) fail canonicalization and stay
+			 * untouched.  The replacement is a plain
+			 * strdup(): the old pattern string belongs to
+			 * the arena and is simply abandoned - arena
+			 * memory is never free()d (see "String arena").
+			 * The writable learning dictionary
+			 * (readonly == 0) is NEVER rewritten. */
+			if(norm_on() && pbdict->readonly){
+				int j;
+				for(j=0;j<dict->nentries;j++){
+					UCHAR canon[1024];
+					char *old = dict->entry[j].pat;
+					if(old == NULL) continue;
+					if(pobox_normalize_reading((UCHAR*)old,
+						canon,sizeof(canon)) &&
+					   strcmp(old,(char*)canon) != 0){
+						char *np = strdup((char*)canon);
+						if(np != NULL)
+							dict->entry[j].pat = np;
+					}
+				}
+			}
 		}
 	}
 #ifdef USESARY
@@ -1653,17 +1690,631 @@ search_impl(PoBoxSearchContext *ctx, UCHAR *pat)
 	return ctx->ncands;
 }
 
+/////////////////////////////////////////////////////////////////
+//
+//	9080X experimental reading normalization (BRANCH-ONLY).
+//
+//	The dictionary stores many spelling-variant (reading,
+//	word) pairs for the same word, and some words are
+//	registered under only one spelling: 病院 exists only as
+//	"byouin", so typing "bixyouin" or "bilyouin" reaches
+//	nothing.  Normalization canonicalizes a reading as
+//	romaji -> kana (EUC-JP) -> canonical romaji, using the
+//	rktable roma/kana pairs as the ground truth for which
+//	spellings exist.  Read-only dictionary patterns are
+//	rewritten once at load (see pobox_usedict) and search
+//	inputs are canonicalized in the pobox_search /
+//	pobox_search_ctx wrappers below, so any spelling
+//	variant reaches the word.
+//
+//	The 'n' rules are implemented by hand in the parser and
+//	are deliberately NOT Roma2Kana()'s: Roma2Kana treats
+//	"nn" as always a single ん with both n's consumed,
+//	which destroys konna / konnyaku (the second n must
+//	start a na-row mora there: ko + ん + na, ko + ん +
+//	nya + ku).  See the comment in romakana_he.c.
+//
+//	Documented limitation of v1: a search input that does
+//	not parse COMPLETELY as romaji (in particular partial
+//	input still being typed) is searched in its original
+//	form, keeping the historical behaviour for it.
+//
+/////////////////////////////////////////////////////////////////
+
+/* Switch: default ON, lazily initialized from the
+ * POBOX_NORMALIZE environment variable ("0" = off) on first
+ * use; pobox_set_normalize() overrides it directly. */
+static int norm_flag = -1;
+
+static int
+norm_on(void)
+{
+	if(norm_flag < 0){
+		const char *e = getenv("POBOX_NORMALIZE");
+		norm_flag = (e != NULL && strcmp(e,"0") == 0) ? 0 : 1;
+	}
+	return norm_flag;
+}
+
+void
+pobox_set_normalize(int on)
+{
+	norm_flag = (on ? 1 : 0);
+}
+
+#define NORM_MAXIN	512	/* longest input normalized */
+#define NORM_RKN	238	/* entries in rktable (romakana_he.c) */
+
+static int
+norm_is_vowel(int c)
+{
+	return c == 'a' || c == 'i' || c == 'u' || c == 'e' || c == 'o';
+}
+
+/* ---- parser: romaji -> EUC-JP kana ---- */
+
+static int
+norm_kana_put(UCHAR *kana, int *o, int cap, const UCHAR *k, int klen)
+{
+	if(*o + klen >= cap) return -1;
+	memcpy(kana + *o, k, klen);
+	*o += klen;
+	kana[*o] = '\0';
+	return 0;
+}
+
+/* Parse in[0..inlen) (already lower-cased) into kana.
+ * Returns the kana length, or -1 when any position matches
+ * nothing (the caller then keeps the original string). */
+static int
+norm_roma_to_kana(const UCHAR *in, int inlen, UCHAR *kana, int kanacap)
+{
+	int i = 0, o = 0;
+	kana[0] = '\0';
+	while(i < inlen){
+		int c = in[i], c1 = (i + 1 < inlen ? in[i+1] : 0);
+		if(c == 'n'){
+			if(c1 == '\''){
+				/* "n'": a single ん. */
+				if(norm_kana_put(kana,&o,kanacap,
+					(UCHAR*)"\244\363",2) < 0) return -1;
+				i += 2;
+				continue;
+			}
+			if(c1 == 'n'){
+				int c2 = (i + 2 < inlen ? in[i+2] : 0);
+				if(norm_is_vowel(c2) || c2 == 'y'){
+					/* "nn" before a vowel or y: ん,
+					 * consuming ONE n - the second
+					 * n starts a na-row mora via
+					 * the table (konna -> ko + ん
+					 * + na, konnyaku -> ko + ん +
+					 * nya + ku). */
+					if(norm_kana_put(kana,&o,kanacap,
+						(UCHAR*)"\244\363",2) < 0) return -1;
+					i += 1;
+					continue;
+				}
+				/* "nn" not before a vowel/y (or at
+				 * the end): ん, both n's consumed. */
+				if(norm_kana_put(kana,&o,kanacap,
+					(UCHAR*)"\244\363",2) < 0) return -1;
+				i += 2;
+				continue;
+			}
+			if(c1 == 0 || (!norm_is_vowel(c1) && c1 != 'y')){
+				/* Single 'n' at the end, or before a
+				 * consonant other than 'n': ん. */
+				if(norm_kana_put(kana,&o,kanacap,
+					(UCHAR*)"\244\363",2) < 0) return -1;
+				i += 1;
+				continue;
+			}
+			/* 'n' + vowel/y: fall through to the table
+			 * (na/ni/nya/...). */
+		}
+		{
+			int k, best = -1, bestlen = 0;
+			for(k=0;k<NORM_RKN;k++){
+				int L;
+				if(rktable[k].roma[0] != c) continue;
+				L = strlen((char*)rktable[k].roma);
+				if(L > bestlen && L <= inlen - i &&
+				   strncmp((char*)in + i,(char*)rktable[k].roma,L) == 0){
+					best = k;
+					bestlen = L;
+				}
+			}
+			if(best >= 0){
+				if(norm_kana_put(kana,&o,kanacap,rktable[best].kana,
+					strlen((char*)rktable[best].kana)) < 0) return -1;
+				i += bestlen;
+				continue;
+			}
+		}
+		if(c1 == c && c != 0 &&
+		   strchr("bcdfghjklmpqrstvwxyz",c) != NULL){
+			/* Doubled consonant with no table entry
+			 * at this position: っ, one consumed. */
+			if(norm_kana_put(kana,&o,kanacap,
+				(UCHAR*)"\244\303",2) < 0) return -1;
+			i += 1;
+			continue;
+		}
+		return -1;
+	}
+	return o;
+}
+
+/* ---- emitter: EUC-JP kana -> canonical romaji ---- */
+
+/* Explicit canonical spellings (preference (a)); keys are
+ * EUC-JP kana byte strings. */
+static const struct { const char *kana; const char *roma; } norm_pref[] = {
+	{"\244\267","shi"}, {"\244\301","chi"}, {"\244\304","tsu"},
+	{"\244\325","fu"}, {"\244\270","ji"},
+	{"\244\267\244\343","sha"}, {"\244\267\244\345","shu"},
+	{"\244\267\244\347","sho"},
+	{"\244\301\244\343","cha"}, {"\244\301\244\345","chu"},
+	{"\244\301\244\347","cho"},
+	{"\244\270\244\343","ja"}, {"\244\270\244\345","ju"},
+	{"\244\270\244\347","jo"},
+	{"\244\241","xa"}, {"\244\243","xi"}, {"\244\245","xu"},
+	{"\244\247","xe"}, {"\244\251","xo"},
+	{"\244\343","xya"}, {"\244\345","xyu"}, {"\244\347","xyo"},
+	{"\244\253","ka"},
+	{"\244\255","ki"},
+	{"\244\257","ku"},
+	{"\244\261","ke"},
+	{"\244\263","ko"},
+	{"\244\265","sa"},
+	{"\244\271","su"},
+	{"\244\273","se"},
+	{"\244\275","so"},
+	{"\244\277","ta"},
+	{"\244\306","te"},
+	{"\244\310","to"},
+	{"\244\312","na"},
+	{"\244\313","ni"},
+	{"\244\314","nu"},
+	{"\244\315","ne"},
+	{"\244\316","no"},
+	{"\244\317","ha"},
+	{"\244\322","hi"},
+	{"\244\330","he"},
+	{"\244\333","ho"},
+	{"\244\336","ma"},
+	{"\244\337","mi"},
+	{"\244\340","mu"},
+	{"\244\341","me"},
+	{"\244\342","mo"},
+	{"\244\344","ya"},
+	{"\244\346","yu"},
+	{"\244\350","yo"},
+	{"\244\351","ra"},
+	{"\244\352","ri"},
+	{"\244\353","ru"},
+	{"\244\354","re"},
+	{"\244\355","ro"},
+	{"\244\357","wa"},
+	{"\244\362","wo"},
+	{"\244\254","ga"},
+	{"\244\256","gi"},
+	{"\244\260","gu"},
+	{"\244\262","ge"},
+	{"\244\264","go"},
+	{"\244\266","za"},
+	{"\244\274","ze"},
+	{"\244\276","zo"},
+	{"\244\300","da"},
+	{"\244\307","de"},
+	{"\244\311","do"},
+	{"\244\320","ba"},
+	{"\244\323","bi"},
+	{"\244\326","bu"},
+	{"\244\331","be"},
+	{"\244\334","bo"},
+	{"\244\321","pa"},
+	{"\244\324","pi"},
+	{"\244\327","pu"},
+	{"\244\332","pe"},
+	{"\244\335","po"},
+	{"\244\255\244\343","kya"},
+	{"\244\255\244\345","kyu"},
+	{"\244\255\244\347","kyo"},
+	{"\244\256\244\343","gya"},
+	{"\244\256\244\345","gyu"},
+	{"\244\256\244\347","gyo"},
+	{"\244\313\244\343","nya"},
+	{"\244\313\244\345","nyu"},
+	{"\244\313\244\347","nyo"},
+	{"\244\322\244\343","hya"},
+	{"\244\322\244\345","hyu"},
+	{"\244\322\244\347","hyo"},
+	{"\244\323\244\343","bya"},
+	{"\244\323\244\345","byu"},
+	{"\244\323\244\347","byo"},
+	{"\244\324\244\343","pya"},
+	{"\244\324\244\345","pyu"},
+	{"\244\324\244\347","pyo"},
+	{"\244\337\244\343","mya"},
+	{"\244\337\244\345","myu"},
+	{"\244\337\244\347","myo"},
+	{"\244\352\244\343","rya"},
+	{"\244\352\244\345","ryu"},
+	{"\244\352\244\347","ryo"},
+	{"\244\246\244\243","wi"},
+	{"\244\246\244\247","we"},
+	{"\244\267\244\247","she"},
+	{"\244\301\244\247","che"},
+	{"\244\270\244\247","je"},
+	{"\244\325\244\241","fa"},
+	{"\244\325\244\243","fi"},
+	{"\244\325\244\247","fe"},
+	{"\244\325\244\251","fo"},
+	{"\244\244\244\247","ye"},
+};
+
+/* A spelling is a known variant (preference (b) skips it)
+ * when its mora onset is si/ti/tu/hu/zi/di/du, when it is a
+ * sya/tya/zya/jya-style y-spelling (a 'y' after an onset
+ * other than the canonical contracted onsets ky/gy/ny/hy/
+ * by/py/my/ry/xy), or when it starts with 'l'. */
+static int
+norm_is_variant(const char *r)
+{
+	static const char *onsets[] = {
+		"si","ti","tu","hu","zi","di","du",NULL
+	};
+	int i;
+	if(r[0] == 'l') return 1;
+	for(i=0;onsets[i];i++){
+		if(strncmp(r,onsets[i],2) == 0) return 1;
+	}
+	if(r[0] && r[1] == 'y'){
+		static const char *yon[] = {
+			"ky","gy","ny","hy","by","py","my","ry","xy",NULL
+		};
+		for(i=0;yon[i];i++){
+			if(strncmp(r,yon[i],2) == 0) return 0;
+		}
+		return 1;
+	}
+	return 0;
+}
+
+/* Reverse map: distinct kana byte-string -> canonical romaji.
+ * Built lazily, once.  ん, っ and ー are NOT in the map;
+ * the emitter handles them specially. */
+typedef struct { UCHAR kana[5]; int klen; const char *roma; } NormRev;
+static NormRev norm_rev[NORM_RKN];
+static int norm_nrev = 0;
+static int norm_rev_ready = 0;
+
+static int
+norm_kana_is_special(const UCHAR *k, int klen)
+{
+	if(klen != 2) return 0;
+	return (k[0] == 0xa4 && k[1] == 0xf3) ||	/* ん */
+	       (k[0] == 0xa4 && k[1] == 0xc3) ||	/* っ */
+	       (k[0] == 0xa1 && k[1] == 0xbc);		/* ー */
+}
+
+static void
+norm_build_rev(void)
+{
+	int i, j;
+	if(norm_rev_ready) return;
+	norm_rev_ready = 1;
+	if(rktable == NULL) rktable = InitRomaTable();
+	if(rktable == NULL) return;
+	for(i=0;i<NORM_RKN;i++){
+		const UCHAR *k = rktable[i].kana;
+		int klen = strlen((char*)k);
+		const char *choice = NULL;
+		if(klen != 2 && klen != 4) continue;
+		if(norm_kana_is_special(k,klen)) continue;
+		for(j=0;j<norm_nrev;j++){
+			if(norm_rev[j].klen == klen &&
+			   memcmp(norm_rev[j].kana,k,klen) == 0) break;
+		}
+		if(j < norm_nrev) continue;	/* already chosen */
+		/* (a) the explicit preference list wins. */
+		for(j=0;j<(int)(sizeof(norm_pref)/sizeof(norm_pref[0]));j++){
+			if((int)strlen(norm_pref[j].kana) == klen &&
+			   memcmp(norm_pref[j].kana,k,klen) == 0){
+				choice = norm_pref[j].roma;
+				break;
+			}
+		}
+		/* (b) otherwise the first spelling in table order
+		 * that is not a known variant spelling ... */
+		if(choice == NULL){
+			for(j=0;j<NORM_RKN;j++){
+				if((int)strlen((char*)rktable[j].kana) == klen &&
+				   memcmp(rktable[j].kana,k,klen) == 0 &&
+				   !norm_is_variant((char*)rktable[j].roma)){
+					choice = (char*)rktable[j].roma;
+					break;
+				}
+			}
+		}
+		/* (c) ... otherwise the first in table order. */
+		if(choice == NULL){
+			for(j=0;j<NORM_RKN;j++){
+				if((int)strlen((char*)rktable[j].kana) == klen &&
+				   memcmp(rktable[j].kana,k,klen) == 0){
+					choice = (char*)rktable[j].roma;
+					break;
+				}
+			}
+		}
+		if(choice == NULL) continue;
+		memcpy(norm_rev[norm_nrev].kana,k,klen);
+		norm_rev[norm_nrev].kana[klen] = '\0';
+		norm_rev[norm_nrev].klen = klen;
+		norm_rev[norm_nrev].roma = choice;
+		norm_nrev++;
+	}
+}
+
+typedef struct { int kind; const char *roma; } NormToken;
+/* token kinds: 0 = ordinary mora (roma set), 1 = ん, 2 = っ, 3 = ー */
+
+static int
+norm_normalize_uncached(const unsigned char *in, unsigned char *out, int outcap)
+{
+	UCHAR buf[NORM_MAXIN + 1];
+	UCHAR kana[2 * NORM_MAXIN + 2];
+	NormToken tok[NORM_MAXIN + 1];
+	int inlen, klen, i, nt = 0, o = 0;
+
+	if(in == NULL || out == NULL || outcap <= 0) return 0;
+	inlen = strlen((char*)in);
+	if(inlen == 0 || inlen > NORM_MAXIN) return 0;
+	if(rktable == NULL) rktable = InitRomaTable();
+	if(rktable == NULL) return 0;
+	for(i=0;i<inlen;i++){
+		UCHAR c = in[i];
+		buf[i] = (c >= 'A' && c <= 'Z') ? c - 'A' + 'a' : c;
+	}
+	buf[inlen] = '\0';
+
+	klen = norm_roma_to_kana(buf,inlen,kana,sizeof(kana));
+	if(klen < 0) return 0;
+
+	/* Segment the kana by longest match over the reverse
+	 * map (2-byte kana, 4-byte contracted morae); the
+	 * special kana are recognized before the map lookup. */
+	norm_build_rev();
+	for(i=0;i<klen;){
+		if(kana[i] == 0xa4 && kana[i+1] == 0xf3){
+			tok[nt].kind = 1; tok[nt].roma = NULL; nt++; i += 2;
+			continue;
+		}
+		if(kana[i] == 0xa4 && kana[i+1] == 0xc3){
+			tok[nt].kind = 2; tok[nt].roma = NULL; nt++; i += 2;
+			continue;
+		}
+		if(kana[i] == 0xa1 && kana[i+1] == 0xbc){
+			tok[nt].kind = 3; tok[nt].roma = NULL; nt++; i += 2;
+			continue;
+		}
+		{
+			int j, best = -1, bestlen = 0;
+			for(j=0;j<norm_nrev;j++){
+				int L = norm_rev[j].klen;
+				if(L > bestlen && L <= klen - i &&
+				   memcmp(kana + i,norm_rev[j].kana,L) == 0){
+					best = j;
+					bestlen = L;
+				}
+			}
+			if(best < 0) return 0;
+			tok[nt].kind = 0; tok[nt].roma = norm_rev[best].roma; nt++;
+			i += bestlen;
+		}
+		if(nt > NORM_MAXIN) return 0;
+	}
+
+	/* Emit, with the ん / っ lookahead rules. */
+	out[0] = '\0';
+	for(i=0;i<nt;i++){
+		const char *s;
+		char one[2];
+		int L;
+		one[0] = '\0'; one[1] = '\0';
+		if(tok[i].kind == 0){
+			s = tok[i].roma;
+		}
+		else if(tok[i].kind == 3){
+			s = "-";	/* ー */
+		}
+		else if(tok[i].kind == 1){
+			/* ん: "n'" when the next mora is
+			 * vowel-initial (its canonical romaji
+			 * starts with a vowel or 'y'), else "n"
+			 * ("n" also at the end). */
+			s = "n";
+			if(i + 1 < nt && tok[i+1].kind == 0 &&
+			   (norm_is_vowel(tok[i+1].roma[0]) ||
+			    tok[i+1].roma[0] == 'y'))
+				s = "n'";
+		}
+		else {
+			/* っ: the first character of the next
+			 * mora's canonical romaji; "xtu" when
+			 * there is no next mora or it is ん /
+			 * vowel-initial. */
+			s = "xtu";
+			if(i + 1 < nt && tok[i+1].kind == 0 &&
+			   !norm_is_vowel(tok[i+1].roma[0])){
+				one[0] = tok[i+1].roma[0];
+				s = one;
+			}
+		}
+		L = strlen(s);
+		if(o + L >= outcap) return 0;
+		memcpy(out + o,s,L);
+		o += L;
+		out[o] = '\0';
+	}
+	return 1;
+}
+
+/* ---- memoization cache for pobox_normalize_reading() ----
+ *
+ * Canonicalizing every dictionary pattern at load repeated
+ * the full romaji->kana->romaji parse for each of the many
+ * duplicate patterns (~291k entries, ~2.1 s).  This cache
+ * maps a (lower-cased) pattern string to its canonical
+ * string, or to a failure marker (canon == NULL with a key
+ * present) for unparseable patterns.  It is shared by the
+ * dict-load rewrite in pobox_usedict() and the search-side
+ * canonicalization in pobox_search()/pobox_search_ctx().
+ *
+ * Open addressing (linear probing) over a generous fixed
+ * table of 1<<19 buckets (the bundled dictionary alone has
+ * ~218k distinct patterns, so 1<<16 would saturate and turn
+ * every lookup into a full-table scan).  Probing is capped
+ * at NORM_CACHE_MAXPROBE buckets: on saturation (cap hit or
+ * no empty bucket found) callers bypass the cache and
+ * compute directly rather than failing.  All cache allocations (the bucket
+ * array and the strdup'd keys/values) are process-lifetime
+ * statics: they are intentionally never freed, so the cache
+ * adds no leaks beyond those bounded process-lifetime
+ * allocations (at most one key plus one value per bucket).
+ */
+#define NORM_CACHE_BITS	19
+#define NORM_CACHE_SIZE	(1 << NORM_CACHE_BITS)
+#define NORM_CACHE_MASK	(NORM_CACHE_SIZE - 1)
+#define NORM_CACHE_MAXPROBE	512	/* probe cap: past this, bypass */
+typedef struct { char *key; char *canon; } NormCacheEnt;
+static NormCacheEnt norm_cache[NORM_CACHE_SIZE];
+static int norm_cache_count = 0;
+
+static unsigned int
+norm_cache_hash(const char *s)
+{
+	/* FNV-1a */
+	unsigned int h = 2166136261u;
+	while(*s){
+		h ^= (unsigned char)*s++;
+		h *= 16777619u;
+	}
+	return h;
+}
+
+/* Returns 1 on a cache hit (*canon_out set, NULL for a cached
+ * failure), 0 on a miss. */
+static int
+norm_cache_lookup(const char *key, const char **canon_out)
+{
+	unsigned int idx = norm_cache_hash(key) & NORM_CACHE_MASK;
+	int probe;
+	for(probe=0;probe<NORM_CACHE_MAXPROBE;probe++){
+		NormCacheEnt *e = &norm_cache[(idx + probe) & NORM_CACHE_MASK];
+		if(e->key == NULL) return 0;
+		if(strcmp(e->key,key) == 0){
+			*canon_out = e->canon;
+			return 1;
+		}
+	}
+	return 0;	/* saturated: treat as a miss (bypass) */
+}
+
+static void
+norm_cache_store(const char *key, const char *canon)
+{
+	unsigned int idx;
+	int probe;
+	if(norm_cache_count >= NORM_CACHE_SIZE) return;	/* bypass */
+	idx = norm_cache_hash(key) & NORM_CACHE_MASK;
+	for(probe=0;probe<NORM_CACHE_MAXPROBE;probe++){
+		NormCacheEnt *e = &norm_cache[(idx + probe) & NORM_CACHE_MASK];
+		if(e->key != NULL){
+			if(strcmp(e->key,key) == 0) return;	/* already stored */
+			continue;
+		}
+		{
+			char *k = strdup(key);
+			char *v = (canon != NULL) ? strdup(canon) : NULL;
+			if(k == NULL || (canon != NULL && v == NULL)){
+				free(k);
+				free(v);
+				return;	/* bypass on allocation failure */
+			}
+			e->key = k;
+			e->canon = v;
+			norm_cache_count++;
+		}
+		return;
+	}
+	/* No empty bucket: saturated, bypass (nothing stored). */
+}
+
+int
+pobox_normalize_reading(const unsigned char *in, unsigned char *out, int outcap)
+{
+	UCHAR key[NORM_MAXIN + 1];
+	UCHAR tmp[2048];
+	const char *cached = NULL;
+	int inlen, i;
+
+	if(in == NULL || out == NULL || outcap <= 0) return 0;
+	inlen = strlen((char*)in);
+	if(inlen == 0 || inlen > NORM_MAXIN)
+		return norm_normalize_uncached(in,out,outcap);
+	/* The parser lower-cases its input, so the cache key is
+	 * the lower-cased form: case variants share one entry. */
+	for(i=0;i<inlen;i++){
+		UCHAR c = in[i];
+		key[i] = (c >= 'A' && c <= 'Z') ? c - 'A' + 'a' : c;
+	}
+	key[inlen] = '\0';
+	if(norm_cache_lookup((char*)key,&cached)){
+		int L;
+		if(cached == NULL) return 0;	/* cached failure */
+		L = strlen(cached);
+		if(L >= outcap) return 0;
+		memcpy(out,cached,L + 1);
+		return 1;
+	}
+	if(!norm_normalize_uncached(in,tmp,sizeof(tmp))){
+		norm_cache_store((char*)key,NULL);
+		return 0;
+	}
+	norm_cache_store((char*)key,(char*)tmp);
+	{
+		int L = strlen((char*)tmp);
+		if(L >= outcap) return 0;
+		memcpy(out,tmp,L + 1);
+	}
+	return 1;
+}
+
 //
 //	Word search (legacy entry point: default context, sequential)
 //
 POBOX_INT pobox_search(UCHAR *pat)
 {
+	/* 9080X normalization: search with the canonical form
+	 * when the input parses completely; on failure keep the
+	 * original (historical behaviour for partial input). */
+	UCHAR canon[1024];
+	if(pat != NULL && norm_on() &&
+	   pobox_normalize_reading(pat,canon,sizeof(canon)))
+		return search_impl(&default_ctx,canon);
 	return search_impl(&default_ctx,pat);
 }
 
 POBOX_INT pobox_search_ctx(PoBoxSearchContext *ctx, UCHAR *pat)
 {
+	UCHAR canon[1024];
 	if(ctx == NULL) return 0;
+	if(pat != NULL && norm_on() &&
+	   pobox_normalize_reading(pat,canon,sizeof(canon)))
+		return search_impl(ctx,canon);
 	return search_impl(ctx,pat);
 }
 

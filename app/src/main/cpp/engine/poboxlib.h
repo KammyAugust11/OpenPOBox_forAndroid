@@ -76,6 +76,15 @@ void pobox_searchmode(POBOX_INT mode);
 // fix90: runtime gate for the approximate (1-mismatch) scan
 // pass in search_impl; 1 = on (historical behaviour, default).
 void pobox_set_approx_pass(POBOX_INT on);
+// 9080X experimental reading normalization (branch-only):
+// canonicalize a romaji reading (romaji -> kana -> canonical
+// romaji) so spelling variants reach the same dictionary
+// entries.  Returns 1 on success (out = canonical form),
+// 0 on failure.  pobox_set_normalize switches the dictionary
+// load-time rewrite and the search-side canonicalization
+// on/off (default ON; env POBOX_NORMALIZE=0 also disables).
+int pobox_normalize_reading(const unsigned char *in, unsigned char *out, int outcap);
+void pobox_set_normalize(int on);
 #define POBOX_EXACT 1
 #define POBOX_APPROXIMATE 2
 // コンテクストの指定
