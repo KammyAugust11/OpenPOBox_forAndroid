@@ -43,6 +43,9 @@ static long timeend()
  * already calls them, hence these forward declarations.
  * pobox_normalize_reading() itself is declared in poboxlib.h. */
 static int norm_on(void);
+static int norm_normalize_uncached(const unsigned char *in, unsigned char *out, int outcap);
+struct Dict;
+static void dict_head_refresh(struct Dict *dict);
 
 /* 9080X step 8 (branch-only): pblex-cost ranking of predictive
  * candidates, defined in the ranking section below (it needs
@@ -281,6 +284,13 @@ struct Dict {
 	int nctx, ctxcap;
 	int head_valid;		// head[] / ctxlist[] are usable
 	int head_generation;	// ... and describe this generation
+	// perf (read-only dictionaries only): exact duplicates and
+	// a per-leading-pair index of the remaining entries.
+	UCHAR *dup;		// 1 = exact duplicate of an earlier entry
+	int npairs;		// distinct leading pairs
+	unsigned short *pairkey;	// (pat[0] << 8) | pat[1], ascending
+	int *pairbeg;		// npairs + 1 offsets into pairent
+	int *pairent;		// entry numbers, ascending within a pair
 #ifdef USESARY
 	//
 	// Sary$B$N$?$a$N%(%s%H%j(B
@@ -552,6 +562,11 @@ POBOX_INT pobox_usedict(POBoxDict *pbdict)
 			dict->nctx = dict->ctxcap = 0;
 			dict->head_valid = 0;
 			dict->head_generation = 0;
+			dict->dup = NULL;
+			dict->npairs = 0;
+			dict->pairkey = NULL;
+			dict->pairbeg = NULL;
+			dict->pairent = NULL;
 			f = fopen(pbdict->name,"r");
 			if(f == NULL) return -1;
 			ndictionaries++;
@@ -631,19 +646,40 @@ POBOX_INT pobox_usedict(POBoxDict *pbdict)
 			 * (readonly == 0) is NEVER rewritten. */
 			if(norm_on() && pbdict->readonly){
 				int j;
+				char *prev_in = NULL, *prev_out = NULL;
 				for(j=0;j<dict->nentries;j++){
 					UCHAR canon[1024];
 					char *old = dict->entry[j].pat;
 					if(old == NULL) continue;
-					if(pobox_normalize_reading((UCHAR*)old,
+					/* perf/memory: consecutive entries very
+					 * often share a pattern; reuse the
+					 * previous answer instead of the memo
+					 * cache (which would keep every
+					 * dictionary pattern resident). */
+					if(j > 0 && prev_in != NULL &&
+					   strcmp(old,prev_in) == 0){
+						if(prev_out != NULL)
+							dict->entry[j].pat = prev_out;
+						continue;
+					}
+					prev_in = old;
+					prev_out = NULL;
+					if(norm_normalize_uncached((UCHAR*)old,
 						canon,sizeof(canon)) &&
 					   strcmp(old,(char*)canon) != 0){
-						char *np = strdup((char*)canon);
-						if(np != NULL)
+						char *np = dict->arena ?
+							arena_strdup(dict,(char*)canon) :
+							strdup((char*)canon);
+						if(np != NULL){
 							dict->entry[j].pat = np;
+							prev_out = np;
+						}
 					}
 				}
 			}
+			/* perf: build the scan side tables now, at load,
+			 * rather than on the first keystroke. */
+			if(dict->arena) dict_head_refresh(dict);
 		}
 	}
 #ifdef USESARY
@@ -1347,6 +1383,125 @@ entry_matches(ScanJob *job, DicEntry *e)
 //
 /////////////////////////////////////////////////////////////////
 
+/////////////////////////////////////////////////////////////////
+//
+//	Duplicate marking and leading-pair index (performance,
+//	read-only dictionaries).
+//
+//	Normalization folds spelling variants together, so many
+//	entries of the bundled dictionary become exact (pattern,
+//	word, context) duplicates of an earlier entry (~67,000 of
+//	~291,000).  A later duplicate can never add a candidate:
+//	the earlier one is visited first and addcand_ctx() dedups
+//	by word.  The scans skip them; entry[] itself is left
+//	untouched (pbconv.c indexes it by number).
+//
+//	pairent[] lists the remaining entries grouped by the first
+//	two bytes of their pattern, ascending inside each group.
+//	A scan then visits only the groups the head filter keeps
+//	alive, merged back into entry order, instead of walking
+//	the whole dictionary.
+//
+/////////////////////////////////////////////////////////////////
+
+static unsigned int
+dedup_hash(const DicEntry *e)
+{
+	unsigned int h = 2166136261u;
+	const unsigned char *p;
+	for(p=(const unsigned char*)e->pat;*p;p++){ h ^= *p; h *= 16777619u; }
+	h ^= 0xff; h *= 16777619u;
+	for(p=(const unsigned char*)e->word;*p;p++){ h ^= *p; h *= 16777619u; }
+	if(e->context){
+		h ^= 0xfe; h *= 16777619u;
+		for(p=(const unsigned char*)e->context;*p;p++){ h ^= *p; h *= 16777619u; }
+	}
+	return h;
+}
+
+static int
+dedup_same(const DicEntry *a, const DicEntry *b)
+{
+	if(strcmp(a->pat,b->pat) || strcmp(a->word,b->word)) return 0;
+	if((a->context == NULL) != (b->context == NULL)) return 0;
+	return a->context == NULL || strcmp(a->context,b->context) == 0;
+}
+
+static void
+dict_pairs_free(Dict *dict)
+{
+	free(dict->dup); dict->dup = NULL;
+	free(dict->pairkey); dict->pairkey = NULL;
+	free(dict->pairbeg); dict->pairbeg = NULL;
+	free(dict->pairent); dict->pairent = NULL;
+	dict->npairs = 0;
+}
+
+static void
+dict_pairs_build(Dict *dict)
+{
+	int n = dict->nentries, i, np = 0, k;
+	unsigned int nb, mask;
+	int *bucket = NULL, *count = NULL, *slot = NULL;
+	dict_pairs_free(dict);
+	if(n <= 0) return;
+	dict->dup = (UCHAR*)calloc(n,1);
+	for(nb=1024; nb < (unsigned int)n * 2; nb <<= 1);
+	mask = nb - 1;
+	bucket = (int*)malloc(sizeof(int) * nb);
+	count = (int*)calloc(65536,sizeof(int));
+	if(dict->dup == NULL || bucket == NULL || count == NULL) goto fail;
+	for(i=0;i<(int)nb;i++) bucket[i] = -1;
+	for(i=0;i<n;i++){
+		DicEntry *e = &(dict->entry[i]);
+		unsigned int h;
+		if(e->pat == NULL || e->word == NULL) continue;
+		h = dedup_hash(e) & mask;
+		while(bucket[h] >= 0){
+			if(dedup_same(&(dict->entry[bucket[h]]),e)){
+				dict->dup[i] = 1;
+				break;
+			}
+			h = (h + 1) & mask;
+		}
+		if(!dict->dup[i]) bucket[h] = i;
+	}
+	free(bucket); bucket = NULL;
+	for(i=0;i<n;i++){
+		if(dict->dup[i]) continue;
+		count[(dict->head[2*i] << 8) | dict->head[2*i+1]]++;
+	}
+	for(k=0;k<65536;k++) if(count[k]) np++;
+	dict->pairkey = (unsigned short*)malloc(sizeof(unsigned short) * (np ? np : 1));
+	dict->pairbeg = (int*)malloc(sizeof(int) * (np + 1));
+	slot = (int*)malloc(sizeof(int) * 65536);
+	if(dict->pairkey == NULL || dict->pairbeg == NULL || slot == NULL) goto fail;
+	{
+		int off = 0, j = 0;
+		for(k=0;k<65536;k++){
+			if(!count[k]){ slot[k] = -1; continue; }
+			dict->pairkey[j] = (unsigned short)k;
+			dict->pairbeg[j] = off;
+			slot[k] = off;
+			off += count[k];
+			j++;
+		}
+		dict->pairbeg[np] = off;
+		dict->pairent = (int*)malloc(sizeof(int) * (off ? off : 1));
+		if(dict->pairent == NULL) goto fail;
+	}
+	for(i=0;i<n;i++){
+		if(dict->dup[i]) continue;
+		dict->pairent[slot[(dict->head[2*i] << 8) | dict->head[2*i+1]]++] = i;
+	}
+	dict->npairs = np;
+	free(slot); free(count);
+	return;
+fail:
+	free(bucket); free(count); free(slot);
+	dict_pairs_free(dict);
+}
+
 static void
 dict_head_refresh(Dict *dict)
 {
@@ -1383,6 +1538,7 @@ dict_head_refresh(Dict *dict)
 	}
 	dict->head_generation = dict->generation;
 	dict->head_valid = 1;
+	if(dict->arena) dict_pairs_build(dict);
 }
 
 // Byte classes of one asearch pattern: bytes with the same
@@ -1459,6 +1615,73 @@ head_filter_make(HeadFilter *hf, AsearchState *st)
 	hf->usable = 1;
 }
 
+// perf: visit only the leading-pair groups the head filter
+// keeps alive, merged back into entry order with a small
+// min-heap (each group is ascending).  The entries visited,
+// and their order, are exactly those the linear head[] loop
+// would pass to entry_matches(), minus exact duplicates.
+// Returns 0 (caller scans linearly) when most of the
+// dictionary is alive anyway or memory is short.
+typedef struct { int ent; int pos; int end; } PairCur;
+
+static void
+pairheap_down(PairCur *hp, int n, int i)
+{
+	for(;;){
+		int l = 2*i + 1, m = i;
+		PairCur t;
+		if(l < n && hp[l].ent < hp[m].ent) m = l;
+		if(l + 1 < n && hp[l+1].ent < hp[m].ent) m = l + 1;
+		if(m == i) return;
+		t = hp[i]; hp[i] = hp[m]; hp[m] = t;
+		i = m;
+	}
+}
+
+static int
+scan_pairs(PoBoxSearchContext *ctx, Dict *dict, ScanJob *job,
+	int segkind, HeadFilter *hf)
+{
+	int j, nh = 0, total = 0;
+	PairCur *hp;
+	hp = (PairCur*)malloc(sizeof(PairCur) * (dict->npairs ? dict->npairs : 1));
+	if(hp == NULL) return 0;
+	for(j=0;j<dict->npairs;j++){
+		int h0 = dict->pairkey[j] >> 8, h1 = dict->pairkey[j] & 0xff;
+		if(h0 != 0){
+			if(h1 != 0){
+				if(!hf->alive2[hf->cls[h0] * hf->ncls + hf->cls[h1]]) continue;
+			}
+			else if(!hf->alive1[hf->cls[h0]]) continue;
+		}
+		hp[nh].pos = dict->pairbeg[j];
+		hp[nh].end = dict->pairbeg[j+1];
+		hp[nh].ent = dict->pairent[hp[nh].pos];
+		total += hp[nh].end - hp[nh].pos;
+		nh++;
+	}
+	if(total > dict->nentries / 2){
+		free(hp);
+		return 0;
+	}
+	for(j=nh/2-1;j>=0;j--) pairheap_down(hp,nh,j);
+	while(nh > 0){
+		int i = hp[0].ent;
+		if(segkind != SEG_ALL && ctx->ncands >= POBOX_COLLECT_MAX) break;
+		if(entry_matches(job,&(dict->entry[i])))
+			addcand_ctx(ctx,&(dict->entry[i]));
+		if(++hp[0].pos < hp[0].end){
+			hp[0].ent = dict->pairent[hp[0].pos];
+		}
+		else {
+			hp[0] = hp[--nh];
+		}
+		pairheap_down(hp,nh,0);
+	}
+	free(hp);
+	return 1;
+}
+
 // The sequential scan of one segment.  The candidate list it
 // produces is exactly that of the plain loop at its end: the
 // side tables only skip entries entry_matches() would reject.
@@ -1474,6 +1697,7 @@ scan_sequential(PoBoxSearchContext *ctx, Dict *dict, ScanJob *job,
 		for(k=0;k< dict->nctx;k++){
 			if(ctx->ncands >= POBOX_COLLECT_MAX) break;
 			i = dict->ctxlist[k];
+			if(dict->dup && dict->dup[i]) continue;
 			if(entry_matches(job,&(dict->entry[i])))
 				addcand_ctx(ctx,&(dict->entry[i]));
 		}
@@ -1486,11 +1710,16 @@ scan_sequential(PoBoxSearchContext *ctx, Dict *dict, ScanJob *job,
 	if(dict->head_valid && (segkind == SEG_ALL ||
 	   (segkind == SEG_WORD && !kanjipat))){
 		head_filter_make(&hf,&job->astate);
+		if(hf.usable && dict->pairent != NULL &&
+		   scan_pairs(ctx,dict,job,segkind,&hf))
+			return;
 		if(hf.usable){
 			const UCHAR *h = dict->head;
+			const UCHAR *dup = dict->dup;
 			int n = dict->nentries, ncls = hf.ncls;
 			for(i=0;i<n;i++,h+=2){
 				if(segkind != SEG_ALL && ctx->ncands >= POBOX_COLLECT_MAX) break;
+				if(dup && dup[i]) continue;
 				if(h[0] != 0){
 					if(h[1] != 0){
 						if(!hf.alive2[hf.cls[h[0]] * ncls + hf.cls[h[1]]])
@@ -1563,6 +1792,7 @@ okurigana_segment(PoBoxSearchContext *ctx, Dict *dict, UCHAR *pat,
 	dict_head_refresh(dict);
 	for(i=0;i< dict->nentries;i++){
 		if(dict->head_valid && dict->head[2*i] != pat[0]) continue;
+		if(dict->dup && dict->dup[i]) continue;
 		if(okurigana_matches(pat,&(dict->entry[i]),kanjipat))
 			okurigana_add(ctx,dict,i,pat,kana);
 	}
@@ -1819,6 +2049,31 @@ norm_is_vowel(int c)
 
 /* ---- parser: romaji -> EUC-JP kana ---- */
 
+/* perf: rktable rows grouped by first romaji byte (table order
+ * kept inside each group), and each row's romaji length. */
+static short norm_rk_row[NORM_RKN];
+static short norm_rk_first[257];
+static unsigned char norm_rk_len[NORM_RKN];
+static int norm_rk_ready = 0;
+
+static void
+norm_rk_index(void)
+{
+	int c, k, n = 0;
+	if(norm_rk_ready) return;
+	for(c=0;c<256;c++){
+		norm_rk_first[c] = n;
+		for(k=0;k<NORM_RKN;k++){
+			if(rktable[k].roma[0] == c){
+				norm_rk_row[n++] = k;
+				norm_rk_len[k] = strlen((char*)rktable[k].roma);
+			}
+		}
+	}
+	norm_rk_first[256] = n;
+	norm_rk_ready = 1;
+}
+
 static int
 norm_kana_put(UCHAR *kana, int *o, int cap, const UCHAR *k, int klen)
 {
@@ -1880,13 +2135,16 @@ norm_roma_to_kana(const UCHAR *in, int inlen, UCHAR *kana, int kanacap)
 			 * (na/ni/nya/...). */
 		}
 		{
-			int k, best = -1, bestlen = 0;
-			for(k=0;k<NORM_RKN;k++){
+			int k, j, best = -1, bestlen = 0;
+			/* perf: only the table rows starting with c,
+			 * in table order (same longest-first-wins rule). */
+			norm_rk_index();
+			for(j=norm_rk_first[c];j<norm_rk_first[c+1];j++){
 				int L;
-				if(rktable[k].roma[0] != c) continue;
-				L = strlen((char*)rktable[k].roma);
+				k = norm_rk_row[j];
+				L = norm_rk_len[k];
 				if(L > bestlen && L <= inlen - i &&
-				   strncmp((char*)in + i,(char*)rktable[k].roma,L) == 0){
+				   memcmp((char*)in + i,(char*)rktable[k].roma,L) == 0){
 					best = k;
 					bestlen = L;
 				}
@@ -2057,20 +2315,84 @@ rank_lex_cost(PoBoxSearchContext *ctx, int idx)
  * skipped when that dictionary is implausibly large (the
  * learning cap MAXLEARNENTRIES makes >20000 unreachable in
  * practice; the bound keeps a foreign dictionary 0 cheap). */
+/* perf: (pattern, word) hash set of the learning dictionary,
+ * rebuilt when its generation moves.  The old linear scan
+ * cost up to 20,000 x 2 strcmp per candidate, i.e. millions
+ * per keystroke for a well-trained dictionary. */
+static int *learnset_bucket = NULL;
+static unsigned int learnset_mask = 0;
+static int learnset_generation = -1;
+static int learnset_n = -1;
+
+static unsigned int
+learnset_hash(const char *pat, const char *word)
+{
+	unsigned int h = 2166136261u;
+	const unsigned char *p;
+	for(p=(const unsigned char*)pat;*p;p++){ h ^= *p; h *= 16777619u; }
+	h ^= 0xff; h *= 16777619u;
+	for(p=(const unsigned char*)word;*p;p++){ h ^= *p; h *= 16777619u; }
+	return h;
+}
+
+static int
+learnset_refresh(Dict *d0)
+{
+	unsigned int nb, i;
+	int k;
+	if(learnset_bucket && learnset_generation == d0->generation &&
+	   learnset_n == d0->nentries)
+		return 1;
+	for(nb=256; nb < (unsigned int)d0->nentries * 2 + 2; nb <<= 1);
+	free(learnset_bucket);
+	learnset_bucket = (int*)malloc(sizeof(int) * nb);
+	if(learnset_bucket == NULL) return 0;
+	learnset_mask = nb - 1;
+	for(i=0;i<nb;i++) learnset_bucket[i] = -1;
+	for(k=0;k<d0->nentries;k++){
+		DicEntry *e = &(d0->entry[k]);
+		unsigned int h;
+		if(e->pat == NULL || e->word == NULL) continue;
+		h = learnset_hash(e->pat,e->word) & learnset_mask;
+		while(learnset_bucket[h] >= 0) h = (h + 1) & learnset_mask;
+		learnset_bucket[h] = k;
+	}
+	learnset_generation = d0->generation;
+	learnset_n = d0->nentries;
+	return 1;
+}
+
+/* 1 when candidate idx's (pattern, word) pair is an entry of
+ * the learning dictionary (dictionaries[0]).  (The >20000
+ * bound of the linear version is kept so the answer is the
+ * same for a foreign, oversized dictionary 0.) */
 static int
 rank_is_learned(PoBoxSearchContext *ctx, int idx)
 {
 	Dict *d0;
-	int i;
+	unsigned int h;
+	const char *pat = (const char*)ctx->candspat[idx];
+	const char *word = (const char*)ctx->cands[idx];
 	if(ndictionaries < 1) return 0;
 	d0 = &(dictionaries[0]);
 	if(d0->nentries > 20000) return 0;
-	for(i=0;i<d0->nentries;i++){
-		DicEntry *e = &(d0->entry[i]);
-		if(e->pat && e->word &&
-		   strcmp(e->pat,(char*)ctx->candspat[idx]) == 0 &&
-		   strcmp(e->word,(char*)ctx->cands[idx]) == 0)
+	if(pat == NULL || word == NULL) return 0;
+	if(!learnset_refresh(d0)){
+		int i;
+		for(i=0;i<d0->nentries;i++){
+			DicEntry *e = &(d0->entry[i]);
+			if(e->pat && e->word &&
+			   strcmp(e->pat,pat) == 0 && strcmp(e->word,word) == 0)
+				return 1;
+		}
+		return 0;
+	}
+	h = learnset_hash(pat,word) & learnset_mask;
+	while(learnset_bucket[h] >= 0){
+		DicEntry *e = &(d0->entry[learnset_bucket[h]]);
+		if(strcmp(e->pat,pat) == 0 && strcmp(e->word,word) == 0)
 			return 1;
+		h = (h + 1) & learnset_mask;
 	}
 	return 0;
 }
@@ -2358,6 +2680,35 @@ norm_build_rev(void)
 	}
 }
 
+/* perf: reverse-map index by the first kana (2 bytes). */
+static short norm_rev2[128][128];
+static short norm_rev4[128][128];
+static short norm_rev4next[NORM_RKN];
+static int norm_revidx_ready = 0;
+
+static void
+norm_rev_index(void)
+{
+	int a, b, j;
+	if(norm_revidx_ready) return;
+	norm_build_rev();
+	for(a=0;a<128;a++) for(b=0;b<128;b++){
+		norm_rev2[a][b] = -1; norm_rev4[a][b] = -1;
+	}
+	/* Back to front so each 4-byte chain runs in map order. */
+	for(j=norm_nrev-1;j>=0;j--){
+		const UCHAR *k = norm_rev[j].kana;
+		if(k[0] < 0x80 || k[1] < 0x80) continue;
+		a = k[0] - 0x80; b = k[1] - 0x80;
+		if(norm_rev[j].klen == 2) norm_rev2[a][b] = j;
+		else if(norm_rev[j].klen == 4){
+			norm_rev4next[j] = norm_rev4[a][b];
+			norm_rev4[a][b] = j;
+		}
+	}
+	norm_revidx_ready = 1;
+}
+
 typedef struct { int kind; const char *roma; } NormToken;
 /* token kinds: 0 = ordinary mora (roma set), 1 = ん, 2 = っ, 3 = ー */
 
@@ -2402,12 +2753,24 @@ norm_normalize_uncached(const unsigned char *in, unsigned char *out, int outcap)
 		}
 		{
 			int j, best = -1, bestlen = 0;
-			for(j=0;j<norm_nrev;j++){
-				int L = norm_rev[j].klen;
-				if(L > bestlen && L <= klen - i &&
-				   memcmp(kana + i,norm_rev[j].kana,L) == 0){
-					best = j;
-					bestlen = L;
+			/* perf: direct lookup instead of a linear
+			 * memcmp scan over the whole reverse map.
+			 * Same answer: the longest kana (4 bytes
+			 * before 2) present in the map wins; map
+			 * keys are distinct. */
+			norm_rev_index();
+			if(klen - i >= 2 && kana[i] >= 0x80 && kana[i+1] >= 0x80){
+				int b0 = kana[i] - 0x80, b1 = kana[i+1] - 0x80;
+				if(klen - i >= 4){
+					for(j=norm_rev4[b0][b1];j>=0;j=norm_rev4next[j]){
+						if(memcmp(kana + i + 2,norm_rev[j].kana + 2,2) == 0){
+							best = j; bestlen = 4;
+							break;
+						}
+					}
+				}
+				if(best < 0 && norm_rev2[b0][b1] >= 0){
+					best = norm_rev2[b0][b1]; bestlen = 2;
 				}
 			}
 			if(best < 0) return 0;
