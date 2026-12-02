@@ -28,7 +28,7 @@ Only (reading, word) pairs were extracted from entries whose computing
 sense carries a single-word English gloss; no definitions or other
 text were copied.
 
-A second layer (2,861 pairs) was extracted from the same JMdict file
+A second layer (2,166 pairs) was extracted from the same JMdict file
 on 2026-12-02: katakana loanwords whose reading contains トゥ or ドゥ,
 a spelling class entirely absent from the base dictionary.  For each
 such entry the katakana word itself and, where the origin word is in
