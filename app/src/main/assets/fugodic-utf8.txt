@@ -5807,7 +5807,6 @@ choushuu	聴衆
 okonawareru	行なわれる
 kontoro-ru	コントロール
 tsukawareru	使われる
-de-ta	データ
 gotoni	ごとに
 akira	彰
 uemuki	上向き
