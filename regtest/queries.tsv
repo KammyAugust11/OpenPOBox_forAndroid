@@ -188,3 +188,8 @@ amb038	short_ambig	search	wa		Short ambiguous reading 'wa': homophone/prefix clu
 conv026	sentence_conv	convert	ohayougozaimasu		Greeting sentence: おはようございます.
 conv027	sentence_conv	convert	arigatougozaimashita		Greeting sentence: ありがとうございました.
 apx027	approx_typo	search	yaka		1-mismatch typo of yasai 野菜.. note: also a valid fragment; mismatch behaviour guard.
+gov001	legacy_rank	search	zaimushou		財務省 was entirely absent before fix104 (post-2001 ministry); must stay reachable at the top.
+gov002	legacy_rank	search	kouseiroudoushou		厚生労働省 was entirely absent before fix104; must stay reachable at the top.
+gov003	legacy_rank	search	kokudokoutsushou		国土交通省 was entirely absent before fix104; must stay reachable at the top.
+gov004	legacy_rank	search	keikichou		経企庁 was removed in fix104 (abolished 2001); it must NOT come back. 警視庁 surfacing instead is correct.
+gov005	legacy_rank	search	ookurashou		大蔵省 was removed in fix104 (renamed 財務省 in 2001); it must NOT come back.
