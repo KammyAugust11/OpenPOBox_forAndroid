@@ -1,16 +1,190 @@
 # id	category	kind	input	pre_steps	note
-# Stage 1 smoke set; the full ~200-query set is stage 2.
-amb001	short_ambig	search	nihon		Two-syllable reading with a large homophone cluster (日本/二本/...); sanity anchor for the harness itself.
-amb002	short_ambig	search	ka		Single-syllable reading, maximal ambiguity; exercises MAXCANDS truncation.
-amb003	short_ambig	search	kou		kou cluster (校/港/高/考...); scan-order sensitive.
-var001a	variant_spell	search	tolu		Small-tsu l-spelling of トゥ (Kammy's typing style); pair with var001b.
-var001b	variant_spell	search	toxu		Small-tsu x-spelling of トゥ; must reach the same words as var001a.
-var002a	variant_spell	search	kuradofurea		Cloudflare via fu spelling (fix99); pair with var002b.
-var002b	variant_spell	search	kuradohurea		Cloudflare via hu spelling (fix99); must reach the same words as var002a.
-apx001	approx_typo	search	seikoi		1-mismatch typo of seikou; with approx on, 成功 should surface (fix90 A/B case).
-apx002	approx_typo	search	seikoi	approx:off	Same input with the approximate pass off; 成功 should NOT surface via mismatch (fix90).
+# Regression query set (stage 2). Every row needs a note.
+amb001	short_ambig	search	a		Short ambiguous reading 'a': large homophone/prefix cluster; scan-order and MAXCANDS truncation guard.
+amb002	short_ambig	search	i		Short ambiguous reading 'i': large homophone/prefix cluster; scan-order and MAXCANDS truncation guard.
+amb003	short_ambig	search	u		Short ambiguous reading 'u': large homophone/prefix cluster; scan-order and MAXCANDS truncation guard.
+amb004	short_ambig	search	e		Short ambiguous reading 'e': large homophone/prefix cluster; scan-order and MAXCANDS truncation guard.
+amb005	short_ambig	search	o		Short ambiguous reading 'o': large homophone/prefix cluster; scan-order and MAXCANDS truncation guard.
+amb006	short_ambig	search	ka		Short ambiguous reading 'ka': large homophone/prefix cluster; scan-order and MAXCANDS truncation guard.
+amb007	short_ambig	search	ki		Short ambiguous reading 'ki': large homophone/prefix cluster; scan-order and MAXCANDS truncation guard.
+amb008	short_ambig	search	ku		Short ambiguous reading 'ku': large homophone/prefix cluster; scan-order and MAXCANDS truncation guard.
+amb009	short_ambig	search	ke		Short ambiguous reading 'ke': large homophone/prefix cluster; scan-order and MAXCANDS truncation guard.
+amb010	short_ambig	search	ko		Short ambiguous reading 'ko': large homophone/prefix cluster; scan-order and MAXCANDS truncation guard.
+amb011	short_ambig	search	sa		Short ambiguous reading 'sa': large homophone/prefix cluster; scan-order and MAXCANDS truncation guard.
+amb012	short_ambig	search	shi		Short ambiguous reading 'shi': large homophone/prefix cluster; scan-order and MAXCANDS truncation guard.
+amb013	short_ambig	search	su		Short ambiguous reading 'su': large homophone/prefix cluster; scan-order and MAXCANDS truncation guard.
+amb014	short_ambig	search	se		Short ambiguous reading 'se': large homophone/prefix cluster; scan-order and MAXCANDS truncation guard.
+amb015	short_ambig	search	so		Short ambiguous reading 'so': large homophone/prefix cluster; scan-order and MAXCANDS truncation guard.
+amb016	short_ambig	search	ta		Short ambiguous reading 'ta': large homophone/prefix cluster; scan-order and MAXCANDS truncation guard.
+amb017	short_ambig	search	chi		Short ambiguous reading 'chi': large homophone/prefix cluster; scan-order and MAXCANDS truncation guard.
+amb018	short_ambig	search	tsu		Short ambiguous reading 'tsu': large homophone/prefix cluster; scan-order and MAXCANDS truncation guard.
+amb019	short_ambig	search	te		Short ambiguous reading 'te': large homophone/prefix cluster; scan-order and MAXCANDS truncation guard.
+amb020	short_ambig	search	to		Short ambiguous reading 'to': large homophone/prefix cluster; scan-order and MAXCANDS truncation guard.
+amb021	short_ambig	search	na		Short ambiguous reading 'na': large homophone/prefix cluster; scan-order and MAXCANDS truncation guard.
+amb022	short_ambig	search	nihon		Two-syllable reading with a large homophone cluster (日本/二本/...); sanity anchor for the harness itself.
+amb023	short_ambig	search	ha		Short ambiguous reading 'ha': large homophone/prefix cluster; scan-order and MAXCANDS truncation guard.
+amb024	short_ambig	search	hi		Short ambiguous reading 'hi': large homophone/prefix cluster; scan-order and MAXCANDS truncation guard.
+amb025	short_ambig	search	fu		Short ambiguous reading 'fu': large homophone/prefix cluster; scan-order and MAXCANDS truncation guard.
+amb026	short_ambig	search	kan		Short ambiguous reading 'kan': large homophone/prefix cluster; scan-order and MAXCANDS truncation guard.
+amb027	short_ambig	search	ken		Short ambiguous reading 'ken': large homophone/prefix cluster; scan-order and MAXCANDS truncation guard.
+amb028	short_ambig	search	shin		Short ambiguous reading 'shin': large homophone/prefix cluster; scan-order and MAXCANDS truncation guard.
+amb029	short_ambig	search	kon		Short ambiguous reading 'kon': large homophone/prefix cluster; scan-order and MAXCANDS truncation guard.
+amb030	short_ambig	search	kou		Short ambiguous reading 'kou': large homophone/prefix cluster; scan-order and MAXCANDS truncation guard.
+lng001	long_reading	search	puroguramingu		Long reading: buffer/lattice scaling guard.
+lng002	long_reading	search	shisutemuenjinia		Long reading: buffer/lattice scaling guard.
+lng003	long_reading	search	konpyu-tasaiensu		Long reading: buffer/lattice scaling guard.
+lng004	long_reading	search	intanettowa-kingu		Long reading: buffer/lattice scaling guard.
+lng005	long_reading	search	sekyuriti-		Long reading: buffer/lattice scaling guard.
+lng006	long_reading	search	infurasutorakucha		Long reading: buffer/lattice scaling guard.
+lng007	long_reading	search	maikurosofuto		Long reading: buffer/lattice scaling guard.
+lng008	long_reading	search	opere-tingushisutemu		Long reading: buffer/lattice scaling guard.
+lng009	long_reading	search	deta-be-su		Long reading: buffer/lattice scaling guard.
+lng010	long_reading	search	apurike-shonkaihatsu		Long reading: buffer/lattice scaling guard.
+lng011	long_reading	search	tokyotokyotokyotokyotokyotokyotokyotokyotokyotokyotokyotokyotokyotokyotokyotokyotokyotokyotokyo		Boundary: 95-char pattern, just under the search length cutoff; expect a graceful (possibly empty) result, not a crash.
+lng012	long_reading	search	tokyotokyotokyotokyotokyotokyotokyotokyotokyotokyotokyotokyotokyotokyotokyotokyotokyotokyotokyotokyoa		Boundary: 101-char pattern, over the search length cutoff; expect graceful rejection, not a crash.
+lng013	long_reading	search	watashihamaiban'asaokimasu		Long reading: buffer/lattice scaling guard.
+lng014	long_reading	convert	kinounoyorutomodachitoisshonieigawomimashita		Long sentence conversion: lattice scaling guard.
+lng015	long_reading	search	ashitahaamerashiinosoudesu		Long reading: buffer/lattice scaling guard.
+lng016	long_reading	search	denshaninottekaishamadeikimasu		Long reading: buffer/lattice scaling guard.
+lng017	long_reading	convert	konpyu-tanobenkyouwohajimemashita		Long sentence conversion: lattice scaling guard.
+lng018	long_reading	convert	atarashiinoutopasokonwokaimashita		Long sentence conversion: lattice scaling guard.
+lng019	long_reading	convert	shuumatsunihakazokutoryokouniikimasu		Long sentence conversion: lattice scaling guard.
+lng020	long_reading	convert	nihongobenkyouhamuzukashiidesugatanoshiidesu		Long sentence conversion: lattice scaling guard.
+rank001	legacy_rank	search	deta		Current winner: 出た; word a person expects: データ. Verb form 出た outranks データ (data); the everyday IT word is buried below verb inflections.
+rank002	legacy_rank	search	meru		Current winner: れる; word a person expects: メール. メール does not reach the top ranks at all; fragments like れる/マル win by scan order.
+rank003	legacy_rank	search	ke-ki		Current winner: Cake; word a person expects: ケーキ. English 'Cake' and the defunct 経企庁 (Economic Planning Agency, abolished 2001) outrank ケーキ - a literal 2001-era relic.
+rank004	legacy_rank	search	pan		Current winner: パネル; word a person expects: パン. パネル (panel) outranks パン (bread).
+rank005	legacy_rank	search	bo-ru		Current winner: ボウル; word a person expects: ボール. ボウル/ボイル outrank ボール (ball).
+rank006	legacy_rank	search	gasu		Current winner: がす; word a person expects: ガス. Hiragana fragment がす outranks ガス.
+rank007	legacy_rank	search	ju-su		Current winner: Juice; word a person expects: ジュース. English 'Juice' and 純粋 outrank ジュース.
+rank008	legacy_rank	search	kare-		Current winner: Curry; word a person expects: カレー. English 'Curry' and 彼 outrank カレー.
+rank009	legacy_rank	search	hanba-ga-		Current winner: Hamburger; word a person expects: ハンバーガー. English surface and hiragana outrank ハンバーガー (it sits at #2).
+rank010	legacy_rank	search	ra-men		Current winner: 拉麺; word a person expects: ラーメン. 拉麺 and hiragana outrank ラーメン (it sits at #2).
+rank011	legacy_rank	search	nouto		Current winner: 用途; word a person expects: ノート. Kanji entries 用途/相当 outrank the katakana ノート, which does not reach the top ranks.
+rank012	legacy_rank	search	apuri		Current winner: アプリケーション; word a person expects: アプリ. アプリケーション outranks the everyday short form アプリ (at #1..#2 boundary, currently #2).
+rank013	legacy_rank	search	intanetto		Current winner: Internet; word a person expects: インタネット. English 'Internet' outranks インタネット.
+rank014	legacy_rank	search	ko-hi-		Current winner: 珈琲; word a person expects: コーヒー. Kanji 珈琲 outranks コーヒー; recorded as current behaviour (arguably fine, but a visible ordering choice).
+rank015	legacy_rank	search	tsukaikata		Current winner: 使い方; word a person expects: 使い方. Control: currently correct at #1 in search (the convert path is the one with the old-fragment problem); guard against regression.
+rank016	legacy_rank	search	kamera		Control: カメラ currently wins correctly at #1; guard against regression.
+rank017	legacy_rank	search	ge-mu		Control: ゲーム currently wins correctly at #1; guard against regression.
+rank018	legacy_rank	search	basu		Control: バス currently wins correctly at #1; guard against regression.
+rank019	legacy_rank	search	taoru		Control: タオル currently wins correctly at #1; guard against regression.
+rank020	legacy_rank	search	bi-ru		Control: ビール currently wins correctly at #1; guard against regression.
+rank021	legacy_rank	search	miruku		Control: ミルク currently wins correctly at #1; guard against regression.
+rank022	legacy_rank	search	piza		Control: ピザ currently wins correctly at #1; guard against regression.
+rank023	legacy_rank	search	pasuta		Control: パスタ currently wins correctly at #1; guard against regression.
+rank024	legacy_rank	search	sarada		Control: サラダ currently wins correctly at #1; guard against regression.
+rank025	legacy_rank	search	doa		Control: ドア currently wins correctly at #1; guard against regression.
+rank026	legacy_rank	search	beddo		Control: ベッド currently wins correctly at #1; guard against regression.
+rank027	legacy_rank	search	sumaho		Control: スマホ currently wins correctly at #1; guard against regression.
+rank028	legacy_rank	search	pasokon		Control: パソコン currently wins correctly at #1; guard against regression.
+rank029	legacy_rank	search	terebi		Control: テレビ currently wins correctly at #1; guard against regression.
+rank030	legacy_rank	search	rajio		Control: ラジオ currently wins correctly at #1; guard against regression.
+var001a	variant_spell	search	tolu		Variant pair with var001b: トゥ small-tsu l/x spellings (Kammy types with l). The target word must be reachable from both spellings (full sets legitimately differ: prefix search scans different pattern families).
+var001b	variant_spell	search	toxu		Variant pair with var001a: トゥ small-tsu l/x spellings (Kammy types with l). The target word must be reachable from both spellings (full sets legitimately differ: prefix search scans different pattern families).
+var003a	variant_spell	search	kuradofurea		Variant pair with var003b: Cloudflare fu/hu spellings (fix99). The target word must be reachable from both spellings (full sets legitimately differ: prefix search scans different pattern families).
+var003b	variant_spell	search	kuradohurea		Variant pair with var003a: Cloudflare fu/hu spellings (fix99). The target word must be reachable from both spellings (full sets legitimately differ: prefix search scans different pattern families).
+var005a	variant_spell	search	keshiki		Variant pair with var005b: 景色 shi/si Hepburn vs Kunrei. The target word must be reachable from both spellings (full sets legitimately differ: prefix search scans different pattern families).
+var005b	variant_spell	search	kesiki		Variant pair with var005a: 景色 shi/si Hepburn vs Kunrei. The target word must be reachable from both spellings (full sets legitimately differ: prefix search scans different pattern families).
+var007a	variant_spell	search	chikai		Variant pair with var007b: 近い chi/ti. The target word must be reachable from both spellings (full sets legitimately differ: prefix search scans different pattern families).
+var007b	variant_spell	search	tikai		Variant pair with var007a: 近い chi/ti. The target word must be reachable from both spellings (full sets legitimately differ: prefix search scans different pattern families).
+var009a	variant_spell	search	tsuki		Variant pair with var009b: 月 tsu/tu. The target word must be reachable from both spellings (full sets legitimately differ: prefix search scans different pattern families).
+var009b	variant_spell	search	tuki		Variant pair with var009a: 月 tsu/tu. The target word must be reachable from both spellings (full sets legitimately differ: prefix search scans different pattern families).
+var011a	variant_spell	search	fujin		Variant pair with var011b: 婦人 fu/hu. The target word must be reachable from both spellings (full sets legitimately differ: prefix search scans different pattern families).
+var011b	variant_spell	search	hujin		Variant pair with var011a: 婦人 fu/hu. The target word must be reachable from both spellings (full sets legitimately differ: prefix search scans different pattern families).
+var013a	variant_spell	search	jikan		Variant pair with var013b: 時間 ji/zi. The target word must be reachable from both spellings (full sets legitimately differ: prefix search scans different pattern families).
+var013b	variant_spell	search	zikan		Variant pair with var013a: 時間 ji/zi. The target word must be reachable from both spellings (full sets legitimately differ: prefix search scans different pattern families).
+var015a	variant_spell	search	shashin		Variant pair with var015b: 写真 sha/sya. The target word must be reachable from both spellings (full sets legitimately differ: prefix search scans different pattern families).
+var015b	variant_spell	search	syashin		Variant pair with var015a: 写真 sha/sya. The target word must be reachable from both spellings (full sets legitimately differ: prefix search scans different pattern families).
+var017a	variant_spell	search	chawan		Variant pair with var017b: 茶碗 cha/tya. The target word must be reachable from both spellings (full sets legitimately differ: prefix search scans different pattern families).
+var017b	variant_spell	search	tyawan		Variant pair with var017a: 茶碗 cha/tya. The target word must be reachable from both spellings (full sets legitimately differ: prefix search scans different pattern families).
+var019a	variant_spell	search	jama		Variant pair with var019b: 邪魔 ja/zya. The target word must be reachable from both spellings (full sets legitimately differ: prefix search scans different pattern families).
+var019b	variant_spell	search	zyama		Variant pair with var019a: 邪魔 ja/zya. The target word must be reachable from both spellings (full sets legitimately differ: prefix search scans different pattern families).
+var021a	variant_spell	search	bixyouin		KNOWN GAP (documented 2026-12-02): 病院 is unreachable from x/l small-yo spellings - the base dictionary registers only the byouin pattern, no bixyouin/bilyouin variants. Engine-side reading normalization (9080X) would close this class of hole.
+var021b	variant_spell	search	bilyouin		KNOWN GAP (documented 2026-12-02): 病院 is unreachable from x/l small-yo spellings - the base dictionary registers only the byouin pattern, no bixyouin/bilyouin variants. Engine-side reading normalization (9080X) would close this class of hole.
+var023a	variant_spell	search	sixyuppatsu		KNOWN GAP (documented 2026-12-02): 出発 is unreachable from x/l sokuon spellings - the base dictionary registers shuppatsu/shuppatu/syuppatsu/syuppatu but no sixyu/silyu pattern variants. Engine-side reading normalization (9080X) would close this class of hole.
+var023b	variant_spell	search	silyuppatsu		KNOWN GAP (documented 2026-12-02): 出発 is unreachable from x/l sokuon spellings - the base dictionary registers shuppatsu/shuppatu/syuppatsu/syuppatu but no sixyu/silyu pattern variants. Engine-side reading normalization (9080X) would close this class of hole.
+var025a	variant_spell	search	sushi		Variant pair with var025b: 寿司 shi/si. The target word must be reachable from both spellings (full sets legitimately differ: prefix search scans different pattern families).
+var025b	variant_spell	search	susi		Variant pair with var025a: 寿司 shi/si. The target word must be reachable from both spellings (full sets legitimately differ: prefix search scans different pattern families).
+apx001	approx_typo	search	seikoi		1-mismatch typo of seikou 成功; with approx on, the intended word should surface via the mismatch pass (fix90).
+apx002	approx_typo	search	nihom		1-mismatch typo of nihon 日本; with approx on, the intended word should surface via the mismatch pass (fix90).
+apx003	approx_typo	search	gakou		1-mismatch typo of gakkou 学校; with approx on, the intended word should surface via the mismatch pass (fix90).
+apx004	approx_typo	search	kipu		1-mismatch typo of kippu 切符; with approx on, the intended word should surface via the mismatch pass (fix90).
+apx005	approx_typo	search	zassi		1-mismatch typo of zasshi 雑誌; with approx on, the intended word should surface via the mismatch pass (fix90).
+apx006	approx_typo	search	moto		1-mismatch typo of motto もっと; with approx on, the intended word should surface via the mismatch pass (fix90).
+apx007	approx_typo	search	kekon		1-mismatch typo of kekkon 結婚; with approx on, the intended word should surface via the mismatch pass (fix90).
+apx008	approx_typo	search	ryoko		1-mismatch typo of ryokou 旅行; with approx on, the intended word should surface via the mismatch pass (fix90).
+apx009	approx_typo	search	ongak		1-mismatch typo of ongaku 音楽; with approx on, the intended word should surface via the mismatch pass (fix90).
+apx010	approx_typo	search	dena		1-mismatch typo of denwa 電話; with approx on, the intended word should surface via the mismatch pass (fix90).
+apx011	approx_typo	search	pasokn		1-mismatch typo of pasokon パソコン; with approx on, the intended word should surface via the mismatch pass (fix90).
+apx012	approx_typo	search	terbi		1-mismatch typo of terebi テレビ; with approx on, the intended word should surface via the mismatch pass (fix90).
+apx013	approx_typo	search	rajo		1-mismatch typo of rajio ラジオ; with approx on, the intended word should surface via the mismatch pass (fix90).
+apx014	approx_typo	search	sumao		1-mismatch typo of sumaho スマホ; with approx on, the intended word should surface via the mismatch pass (fix90).
+apx015	approx_typo	search	apri		1-mismatch typo of apuri アプリ; with approx on, the intended word should surface via the mismatch pass (fix90).
+apx016	approx_typo	search	intaneto		1-mismatch typo of intanetto インターネット; with approx on, the intended word should surface via the mismatch pass (fix90).
+apx017	approx_typo	search	kaii		1-mismatch typo of kaigi 会議; with approx on, the intended word should surface via the mismatch pass (fix90).
+apx018	approx_typo	search	sigoto		1-mismatch typo of shigoto 仕事; with approx on, the intended word should surface via the mismatch pass (fix90).
+apx019	approx_typo	search	benkyo		1-mismatch typo of benkyou 勉強; with approx on, the intended word should surface via the mismatch pass (fix90).
+apx020	approx_typo	search	kaji		1-mismatch typo of kanji 漢字; with approx on, the intended word should surface via the mismatch pass (fix90).
+apx021	approx_typo	search	denha		1-mismatch typo of densha 電車; with approx on, the intended word should surface via the mismatch pass (fix90).
+apx022	approx_typo	search	jitnsha		1-mismatch typo of jitensha 自転車; with approx on, the intended word should surface via the mismatch pass (fix90).
+apx023	approx_typo	search	ashit		1-mismatch typo of ashita 明日; with approx on, the intended word should surface via the mismatch pass (fix90).
+apx024	approx_typo	search	toukyi		1-mismatch typo of toukyou 東京; with approx on, the intended word should surface via the mismatch pass (fix90).
+apx025	approx_typo	search	benkyo	approx:off	Same typo as apx019 but with the approximate pass OFF: 勉強 should not surface via mismatch (fix90 gate pair).
+apx026	approx_typo	search	seikoi	approx:off	Pair with apx001: approx OFF must change the seikoi result (成功 gone from the mismatch slot).
 conv001	sentence_conv	convert	konna		nn-ambiguity: こんな must stay reachable as itself.
-conv002	sentence_conv	convert	konnyaku		nn-ambiguity pair: こんにゃく must stay reachable and distinct from konna.
-conv003	sentence_conv	convert	kyouhaiitenkidesune		Plain multi-word sentence; general lattice path without the nn wrinkle.
-learn001	learn_promo	search	nihon		Baseline (unlearned) order for the learn002 pair.
-learn002	learn_promo	search	nihon	select:learn001:3	After selecting candidate 3 of learn001, that word should be promoted on the same input.
+conv002	sentence_conv	convert	konnyaku		nn-ambiguity pair with konna: こんにゃく must stay reachable and distinct.
+conv003	sentence_conv	convert	konnichiwa		nn + chi: こんにちは; dual-parse must not break the greeting.
+conv004	sentence_conv	convert	annani		nn mid-word: あんなに.
+conv005	sentence_conv	convert	onnanoko		nn + na: 女の子.
+conv006	sentence_conv	convert	genin		gen'in ambiguity: 原因 vs 下人 - the romaji cannot distinguish; both parses matter.
+conv007	sentence_conv	convert	shinbunwoyomu		Plain two-word sentence: 新聞を読む.
+conv008	sentence_conv	convert	kyouhaiitenkidesune		Plain multi-word sentence; general lattice path.
+conv009	sentence_conv	convert	ashitaamegafurusoudesu		Sentence with a subordinate clause: 明日雨が降るそうです.
+conv010	sentence_conv	convert	watashihagakkouniikimasu		Plain sentence: 私は学校に行きます.
+conv011	sentence_conv	convert	gakkouniittebenkyoushimasu		Chained verbs: 学校に行って勉強します.
+conv012	sentence_conv	convert	kinounoyoru		Short noun phrase: 昨日の夜.
+conv013	sentence_conv	convert	tabemonowotabeta		Plain sentence: 食べ物を食べた.
+conv014	sentence_conv	convert	denshaninottekaishamadeikimasu		Longer sentence with particles: 電車に乗って会社まで行きます.
+conv015	sentence_conv	convert	kyouhaii		Partial: reading ends mid-word (今日はいい...); PBCONV_HEAD/PARTIAL behaviour.
+conv016	sentence_conv	convert	watashihagakko		Partial: ends mid-word (私は学校...).
+conv017	sentence_conv	convert	ashitaamegafu		Partial: ends mid-word (明日雨が降...).
+conv018	sentence_conv	convert	kon		Fragment: single mora こん; converter must not crash on tiny input.
+conv019	sentence_conv	convert	konn		Fragment ending in nn; dual-parse edge.
+conv020	sentence_conv	convert	an		Fragment: single mora あん.
+conv021	sentence_conv	convert	onna		Fragment: 女... mid-word.
+conv022	sentence_conv	convert	sensei		Single word conversion: 先生.
+conv023	sentence_conv	convert	gakusei		Single word conversion: 学生.
+conv024	sentence_conv	convert	byouinniiku		Sentence: 病院に行く.
+conv025	sentence_conv	convert	atarashiikurumawokatta		Sentence: 新しい車を買った.
+learn001	learn_promo	search	nihon		Baseline (unlearned) order for the learn001b pair.
+learn001b	learn_promo	search	nihon	select:learn001:3	After selecting candidate 3 of learn001, that word must be promoted to the top on the same input.
+learn003	learn_promo	search	ashita		Baseline (unlearned) order for the learn003b pair.
+learn003b	learn_promo	search	ashita	select:learn003:2	After selecting candidate 2 of learn003, that word must be promoted to the top on the same input.
+learn005	learn_promo	search	kou		Baseline (unlearned) order for the learn005b pair.
+learn005b	learn_promo	search	kou	select:learn005:5	After selecting candidate 5 of learn005, that word must be promoted to the top on the same input.
+learn007	learn_promo	search	kaigi		Baseline (unlearned) order for the learn007b pair.
+learn007b	learn_promo	search	kaigi	select:learn007:1	After selecting candidate 1 of learn007, that word must be promoted to the top on the same input.
+learn009	learn_promo	search	gakkou		Baseline (unlearned) order for the learn009b pair.
+learn009b	learn_promo	search	gakkou	select:learn009:2	After selecting candidate 2 of learn009, that word must be promoted to the top on the same input.
+learn011	learn_promo	search	denwa		Baseline (unlearned) order for the learn011b pair.
+learn011b	learn_promo	search	denwa	select:learn011:1	After selecting candidate 1 of learn011, that word must be promoted to the top on the same input.
+learn013	learn_promo	search	kamera		Baseline (unlearned) order for the learn013b pair.
+learn013b	learn_promo	search	kamera	select:learn013:1	After selecting candidate 1 of learn013, that word must be promoted to the top on the same input.
+learn015	learn_promo	search	hon		Baseline (unlearned) order for the learn015b pair.
+learn015b	learn_promo	search	hon	select:learn015:2	After selecting candidate 2 of learn015, that word must be promoted to the top on the same input.
+learn017	learn_promo	search	nihon	context:日本	Context case: with committed context '日本', search 'nihon' must stay sane and context-sensitive.
+learn018	learn_promo	search	gakkou	context:学校	Context case: with committed context '学校', search 'gakkou' must stay sane and context-sensitive.
+learn019	learn_promo	search	watashi	context:私	Context case: with committed context '私', search 'watashi' must stay sane and context-sensitive.
+learn020	learn_promo	search	ashita	context:明日	Context case: with committed context '明日', search 'ashita' must stay sane and context-sensitive.
+amb031	short_ambig	search	mi		Short ambiguous reading 'mi': homophone/prefix cluster guard.
+amb032	short_ambig	search	mu		Short ambiguous reading 'mu': homophone/prefix cluster guard.
+amb033	short_ambig	search	me		Short ambiguous reading 'me': homophone/prefix cluster guard.
+amb034	short_ambig	search	mo		Short ambiguous reading 'mo': homophone/prefix cluster guard.
+amb035	short_ambig	search	ya		Short ambiguous reading 'ya': homophone/prefix cluster guard.
+amb036	short_ambig	search	yu		Short ambiguous reading 'yu': homophone/prefix cluster guard.
+amb037	short_ambig	search	yo		Short ambiguous reading 'yo': homophone/prefix cluster guard.
+amb038	short_ambig	search	wa		Short ambiguous reading 'wa': homophone/prefix cluster guard.
+conv026	sentence_conv	convert	ohayougozaimasu		Greeting sentence: おはようございます.
+conv027	sentence_conv	convert	arigatougozaimashita		Greeting sentence: ありがとうございました.
+apx027	approx_typo	search	yaka		1-mismatch typo of yasai 野菜.. note: also a valid fragment; mismatch behaviour guard.
