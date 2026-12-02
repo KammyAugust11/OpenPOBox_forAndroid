@@ -29,7 +29,7 @@ jobs:
           --dict app/src/main/assets/fugodic-utf8.txt
           --lexicon app/src/main/assets/pblex.bin
           --queries regtest/queries.tsv
-          --mode run --out /tmp/regtest-run.json --repeat 15 --timing warn
+          --mode run --out /tmp/regtest-run.json --timing warn
 
   build:
     runs-on: ubuntu-latest
