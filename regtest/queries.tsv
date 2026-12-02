@@ -1,0 +1,16 @@
+# id	category	kind	input	pre_steps	note
+# Stage 1 smoke set; the full ~200-query set is stage 2.
+amb001	short_ambig	search	nihon		Two-syllable reading with a large homophone cluster (日本/二本/...); sanity anchor for the harness itself.
+amb002	short_ambig	search	ka		Single-syllable reading, maximal ambiguity; exercises MAXCANDS truncation.
+amb003	short_ambig	search	kou		kou cluster (校/港/高/考...); scan-order sensitive.
+var001a	variant_spell	search	tolu		Small-tsu l-spelling of トゥ (Kammy's typing style); pair with var001b.
+var001b	variant_spell	search	toxu		Small-tsu x-spelling of トゥ; must reach the same words as var001a.
+var002a	variant_spell	search	kuradofurea		Cloudflare via fu spelling (fix99); pair with var002b.
+var002b	variant_spell	search	kuradohurea		Cloudflare via hu spelling (fix99); must reach the same words as var002a.
+apx001	approx_typo	search	seikoi		1-mismatch typo of seikou; with approx on, 成功 should surface (fix90 A/B case).
+apx002	approx_typo	search	seikoi	approx:off	Same input with the approximate pass off; 成功 should NOT surface via mismatch (fix90).
+conv001	sentence_conv	convert	konna		nn-ambiguity: こんな must stay reachable as itself.
+conv002	sentence_conv	convert	konnyaku		nn-ambiguity pair: こんにゃく must stay reachable and distinct from konna.
+conv003	sentence_conv	convert	kyouhaiitenkidesune		Plain multi-word sentence; general lattice path without the nn wrinkle.
+learn001	learn_promo	search	nihon		Baseline (unlearned) order for the learn002 pair.
+learn002	learn_promo	search	nihon	select:learn001:3	After selecting candidate 3 of learn001, that word should be promoted on the same input.
