@@ -8,7 +8,7 @@ profiling) does not change what the engine answers.
 
 Design: Amazon Quick deep-job consult, 2026-12-02.
 Implementation stages: 1 driver skeleton (done) / 2 full query
-set (~200) / 3 diff tool / 4 CI wiring.
+set (~200) (done) / 3 diff tool (done) / 4 CI wiring.
 
 ## Build & run
 
@@ -22,11 +22,35 @@ make -C regtest
 ```
 
 `--mode snapshot` overwrites the baseline (the explicit "accept a
-new baseline" action). `--mode run` currently prints results;
-diffing against the snapshot arrives in stage 3.
+new baseline" action).
 
-Exit codes: 0 ok / 1 candidate diff / 2 timing regression /
-3 infrastructure failure / 64 usage error.
+## Diffing (stage 3)
+
+`--mode run` prints results, then diffs them against a baseline
+snapshot (`--baseline PATH`, default
+`regtest/snapshot/main_dict.json`):
+
+1. Identity first: if the baseline's dictionary or lexicon
+   sha256 differs from the current files, it reports
+   `INFRASTRUCTURE: dictionary identity mismatch` and exits 3 —
+   a different dictionary is not a diff result.
+2. Per query (matched by id; a query present on only one side
+   counts as a set change): a differing candidate set is a
+   `SET CHANGE`, the same set in a different order is an
+   `ORDER CHANGE`. Candidate strings from the baseline are
+   JSON-unescaped before comparison.
+3. Timing, median-to-median (first sample is warm-up): per
+   query, over x1.5 of baseline is a warning (printed, not a
+   failure), over x3 is a hard failure. Load timing likewise
+   with soft x1.5 / hard x2.5. A final summary line counts set
+   changes, order changes, timing warnings and hard failures.
+
+Exit codes (run mode): 0 green (warnings allowed) / 1 any SET
+or ORDER change / 2 hard timing regression (only when there is
+no SET/ORDER change — exit 1 takes precedence when both occur)
+/ 3 infrastructure failure (identity mismatch, unreadable or
+malformed baseline, malformed query rows, failed queries) /
+64 usage error. Snapshot mode: 0 ok / 3 / 64 as above.
 
 ## queries.tsv
 
