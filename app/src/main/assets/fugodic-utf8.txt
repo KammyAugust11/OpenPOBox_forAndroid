@@ -290752,3 +290752,7 @@ apurikotto	Apricot
 apurikotto	アプリコット
 apurikoxtuto	Apricot
 apurikoxtuto	アプリコット
+kuraudofurea	Cloudflare
+kuraudofurea	クラウドフレア
+kuraudohurea	Cloudflare
+kuraudohurea	クラウドフレア
