@@ -3372,7 +3372,7 @@ const val PREF_LONGPRESS_PREFIX = "longpress_"
 // value is one of LONG_PRESS_DELAY_CHOICES_MS; an absent
 // or out-of-list value falls back to LONG_PRESS_DELAY_MS.
 const val PREF_LONGPRESS_DELAY_MS = "longpress_delay_ms"
-val LONG_PRESS_DELAY_CHOICES_MS = listOf(300, 400, 500, 650, 800)
+val LONG_PRESS_DELAY_CHOICES_MS = listOf(150, 200, 250, 300, 400, 500, 650, 800)
 
 /**
 * Default long-press assignments: the Gboard long-press
