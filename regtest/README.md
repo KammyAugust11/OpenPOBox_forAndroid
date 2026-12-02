@@ -54,8 +54,18 @@ summary as skipped). A load hard failure additionally requires
 an absolute excess over 100 ms above baseline, because the
 fresh load is a single sample and fixed OS/page-cache
 overheads differ between machines by tens of ms; real load
-regressions are hundreds of ms and still trip it. CI runs
-with `--repeat 15` for stabler medians.
+regressions are hundreds of ms and still trip it.
+
+Repeat-count consistency (fix109): comparisons are only
+valid at the `--repeat` used to generate the snapshot
+(default 7). Stateful pre_steps (`select:` learning) run once
+per repeat iteration, so a different repeat count accumulates
+different learning state before later queries and shows up as
+spurious ORDER changes on learn_promo/context rows (observed
+at --repeat 15: learn018, learn020). CI therefore uses the
+default repeat. (The stage-3 design's "raise --repeat"
+advice applies to timing stability only, and is overridden
+by this constraint for stateful query sets.)
 
 Even with those rules, the second CI run still failed with
 exit 2: a shared CI runner is simply a different machine class
