@@ -27,8 +27,13 @@ android {
         applicationId = "net.pitecan.poboxime"
         minSdk = 26
         targetSdk = 34
-        versionCode = 1
-        versionName = "0.1-prototype"
+        // versionCode comes from the VERSION_CODE environment
+        // variable, which CI sets to the git commit count so every
+        // CI build is monotonically newer than the last (Android
+        // refuses in-place updates otherwise). Local builds fall
+        // back to 1. versionName is bumped by hand per milestone.
+        versionCode = System.getenv("VERSION_CODE")?.toIntOrNull() ?: 1
+        versionName = "0.2.0-DK1"
 
         ndk {
             abiFilters += listOf("arm64-v8a")
