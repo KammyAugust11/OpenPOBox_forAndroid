@@ -290772,8 +290772,6 @@ amazonulebusa-bisu	アマゾンウェブサービス
 amazonuxebusa-bisu	アマゾンウェブサービス
 amazonwebusa-bisu	アマゾンウェブサービス
 aribabakuraudo	アリババクラウド
-azu-ru	Azure
-azu-ru	アズール
 azyu-ru	Azure
 azyu-ru	アジュール
 e-daburilyu-esu	AWS
