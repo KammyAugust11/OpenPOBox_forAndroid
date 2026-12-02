@@ -648,13 +648,19 @@ int main(int argc, char **argv) {
             return 3;
         }
 
-        int n_set = 0, n_order = 0, n_twarn = 0, n_thard = 0;
+        int n_set = 0, n_order = 0, n_twarn = 0, n_thard = 0, n_tskip = 0;
         printf("regtest diff vs baseline %s:\n", baseline_path);
 
-        /* Load timing: soft x1.5 warning, hard x2.5 failure. */
+        /* Load timing: soft x1.5 warning, hard x2.5 failure.
+         * Cross-machine validity (fix107): the fresh load is a
+         * single sample and fixed OS/page-cache overheads differ
+         * between machines by tens of ms, so a hard failure also
+         * requires an absolute excess of > 100 ms over baseline.
+         * Real load regressions (lost index, quadratic creep) are
+         * hundreds of ms on a ~100-200 ms load and still trip it. */
         if (has_base_load && base_load_median > 0) {
             double ratio = load_ms / base_load_median;
-            if (ratio > 2.5) {
+            if (ratio > 2.5 && load_ms - base_load_median > 100.0) {
                 printf("TIMING HARD FAILURE [load]: load median %.3fms vs baseline %.3fms (x%.2f > x2.5 hard budget)\n",
                        load_ms, base_load_median, ratio);
                 n_thard++;
@@ -702,8 +708,13 @@ int main(int argc, char **argv) {
                     n_set++;
                 }
             }
-            /* Timing: median-to-median, soft x1.5, hard x3. */
-            if (bq->has_timing && bq->timing_median > 0) {
+            /* Timing: median-to-median, soft x1.5, hard x3.
+             * Cross-machine validity floor (fix107): a baseline
+             * median below 0.1 ms is scheduler/timer noise on any
+             * other machine, so the ratio is not evaluated there
+             * (counted as skipped). Budgets are unchanged wherever
+             * the measurement is meaningful. */
+            if (bq->has_timing && bq->timing_median >= 0.1) {
                 double fresh = median_of(q->samples, q->nsamples);
                 double ratio = fresh / bq->timing_median;
                 if (ratio > 3.0) {
@@ -715,6 +726,8 @@ int main(int argc, char **argv) {
                            q->id, fresh, bq->timing_median, ratio);
                     n_twarn++;
                 }
+            } else if (bq->has_timing && bq->timing_median > 0) {
+                n_tskip++; /* below the 0.1 ms validity floor */
             }
         }
         for (int i = 0; i < nbase_queries; i++) {
@@ -725,8 +738,8 @@ int main(int argc, char **argv) {
             }
         }
 
-        printf("regtest diff summary: set changes=%d, order changes=%d, timing warnings=%d, timing hard failures=%d\n",
-               n_set, n_order, n_twarn, n_thard);
+        printf("regtest diff summary: set changes=%d, order changes=%d, timing warnings=%d, timing hard failures=%d, timing skipped (below 0.1ms floor)=%d\n",
+               n_set, n_order, n_twarn, n_thard, n_tskip);
         /* Exit 1 (candidate changes) takes precedence over exit 2
          * (hard timing regression) when both occur. */
         if (n_set > 0 || n_order > 0) run_exit = 1;
