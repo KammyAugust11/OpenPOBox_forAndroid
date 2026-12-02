@@ -45,6 +45,18 @@ snapshot (`--baseline PATH`, default
    with soft x1.5 / hard x2.5. A final summary line counts set
    changes, order changes, timing warnings and hard failures.
 
+Cross-machine validity (fix107, after the first CI run failed
+with exit 2 on a different machine class): the budgets above
+apply only where the measurement is meaningful. A baseline
+per-query median below 0.1 ms is timer/scheduler noise on any
+other machine, so its ratio is not evaluated (counted in the
+summary as skipped). A load hard failure additionally requires
+an absolute excess over 100 ms above baseline, because the
+fresh load is a single sample and fixed OS/page-cache
+overheads differ between machines by tens of ms; real load
+regressions are hundreds of ms and still trip it. CI runs
+with `--repeat 15` for stabler medians.
+
 Exit codes (run mode): 0 green (warnings allowed) / 1 any SET
 or ORDER change / 2 hard timing regression (only when there is
 no SET/ORDER change — exit 1 takes precedence when both occur)
