@@ -66,6 +66,27 @@ class SettingsActivity : Activity() {
             text = "設定はキーボードを開き直すと反映されます。"
             layoutParams = rowParams(pad / 2)
         })
+        // ---- approximate candidate pass (fix90 A/B) ----
+        layout.addView(TextView(this).apply {
+            text = "近似一致"
+            textSize = 18f
+            layoutParams = rowParams(pad)
+        })
+        layout.addView(TextView(this).apply {
+            text = "読みが1文字違う辞書語も候補に出す、原典POBox由来の" +
+                "近似検索です。OFFにすると一致した候補だけになり、" +
+                "すっきりする代わりに打ち間違いへは弱くなります。" +
+                "比較用の設定で、標準はONです。"
+            layoutParams = rowParams(pad / 2)
+        })
+        layout.addView(Switch(this).apply {
+            text = "近似一致を使う"
+            isChecked = prefs.getBoolean(PREF_APPROX_PASS, true)
+            layoutParams = rowParams(pad / 2)
+            setOnCheckedChangeListener { _, checked ->
+                prefs.edit().putBoolean(PREF_APPROX_PASS, checked).apply()
+            }
+        })
         // ---- assist keyboards ----
         layout.addView(TextView(this).apply {
             text = "アシストキーボード"
@@ -404,6 +425,7 @@ class SettingsActivity : Activity() {
         const val PREF_DYNAMIC_ENABLED = "dynamic_enabled"
         const val PREF_LONGPRESS_PREFIX = "longpress_"
         const val PREF_LONGPRESS_DELAY_MS = "longpress_delay_ms"
+        const val PREF_APPROX_PASS = "approx_pass"
         const val LONG_PRESS_DELAY_DEFAULT_MS = 500
 
         // Mirror of the service's LONG_PRESS_DELAY_CHOICES_MS.

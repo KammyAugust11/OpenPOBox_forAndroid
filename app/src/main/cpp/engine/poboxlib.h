@@ -73,6 +73,9 @@ POBOX_INT pobox_getcands(unsigned char **cands,
         unsigned char **patterns, POBOX_INT first, POBOX_INT n);
 // 検索モードの指定
 void pobox_searchmode(POBOX_INT mode);
+// fix90: runtime gate for the approximate (1-mismatch) scan
+// pass in search_impl; 1 = on (historical behaviour, default).
+void pobox_set_approx_pass(POBOX_INT on);
 #define POBOX_EXACT 1
 #define POBOX_APPROXIMATE 2
 // コンテクストの指定
