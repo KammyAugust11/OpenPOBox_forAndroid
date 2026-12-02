@@ -57,6 +57,16 @@ overheads differ between machines by tens of ms; real load
 regressions are hundreds of ms and still trip it. CI runs
 with `--repeat 15` for stabler medians.
 
+Even with those rules, the second CI run still failed with
+exit 2: a shared CI runner is simply a different machine class
+(slower across the board), and baseline timings recorded on
+one machine cannot hard-fail another. Timing budgets are a
+same-machine before/after instrument. CI therefore runs with
+`--timing warn`: every timing comparison is still printed as
+a warning, but timing never fails the CI job; candidate
+set/order changes and identity mismatches keep their exit
+codes there. Local runs keep the default `--timing enforce`.
+
 Exit codes (run mode): 0 green (warnings allowed) / 1 any SET
 or ORDER change / 2 hard timing regression (only when there is
 no SET/ORDER change — exit 1 takes precedence when both occur)

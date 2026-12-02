@@ -19,6 +19,13 @@
  * budget x3 (failure); load timing soft x1.5, hard x2.5.
  * Timing failures are never retried away.
  *
+ * --timing enforce|warn (default enforce): timing budgets are
+ * a same-machine before/after instrument (the baseline timings
+ * are recorded on one machine). warn mode — used by CI, where
+ * the runner is a different machine class — still prints every
+ * timing comparison as a warning but never fails on timing;
+ * candidate set/order and identity checks keep their exits.
+ *
  * Exit codes (run mode): 0 green (warnings allowed) / 1 any
  * candidate SET or ORDER change / 2 hard timing regression
  * (only when there is no SET/ORDER change; exit 1 takes
@@ -527,6 +534,7 @@ int main(int argc, char **argv) {
     const char *baseline_path = "regtest/snapshot/main_dict.json";
     const char *mode = "run";
     int repeat = 7;
+    int timing_enforce = 1;
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--dict") == 0 && i + 1 < argc) dict_path = argv[++i];
         else if (strcmp(argv[i], "--lexicon") == 0 && i + 1 < argc) lex_path = argv[++i];
@@ -535,10 +543,16 @@ int main(int argc, char **argv) {
         else if (strcmp(argv[i], "--baseline") == 0 && i + 1 < argc) baseline_path = argv[++i];
         else if (strcmp(argv[i], "--mode") == 0 && i + 1 < argc) mode = argv[++i];
         else if (strcmp(argv[i], "--repeat") == 0 && i + 1 < argc) repeat = atoi(argv[++i]);
+        else if (strcmp(argv[i], "--timing") == 0 && i + 1 < argc) {
+            const char *v = argv[++i];
+            if (strcmp(v, "enforce") == 0) timing_enforce = 1;
+            else if (strcmp(v, "warn") == 0) timing_enforce = 0;
+            else { fprintf(stderr, "regtest: --timing must be enforce|warn\n"); return 64; }
+        }
         else { fprintf(stderr, "regtest: bad argument %s\n", argv[i]); return 64; }
     }
     if (!dict_path || !queries_path || !out_path) {
-        fprintf(stderr, "usage: regtest_bin --dict PATH [--lexicon PATH] --queries PATH --mode run|snapshot --out PATH [--baseline PATH] [--repeat N]\n");
+        fprintf(stderr, "usage: regtest_bin --dict PATH [--lexicon PATH] --queries PATH --mode run|snapshot --out PATH [--baseline PATH] [--repeat N] [--timing enforce|warn]\n");
         return 64;
     }
     if (parse_queries(queries_path) < 0) {
@@ -660,7 +674,7 @@ int main(int argc, char **argv) {
          * hundreds of ms on a ~100-200 ms load and still trip it. */
         if (has_base_load && base_load_median > 0) {
             double ratio = load_ms / base_load_median;
-            if (ratio > 2.5 && load_ms - base_load_median > 100.0) {
+            if (ratio > 2.5 && load_ms - base_load_median > 100.0 && timing_enforce) {
                 printf("TIMING HARD FAILURE [load]: load median %.3fms vs baseline %.3fms (x%.2f > x2.5 hard budget)\n",
                        load_ms, base_load_median, ratio);
                 n_thard++;
@@ -717,7 +731,7 @@ int main(int argc, char **argv) {
             if (bq->has_timing && bq->timing_median >= 0.1) {
                 double fresh = median_of(q->samples, q->nsamples);
                 double ratio = fresh / bq->timing_median;
-                if (ratio > 3.0) {
+                if (ratio > 3.0 && timing_enforce) {
                     printf("TIMING HARD FAILURE [%s]: median %.4fms vs baseline %.4fms (x%.2f > x3 hard budget)\n",
                            q->id, fresh, bq->timing_median, ratio);
                     n_thard++;
