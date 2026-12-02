@@ -290738,3 +290738,17 @@ yuniba-jyu	UNIVERGE
 yuniba-jyu	ユニバージュ
 yuniba-zyu	UNIVERGE
 yuniba-zyu	ユニバージュ
+amiteli	Amity
+amiteli	アミティ
+amitexi	Amity
+amitexi	アミティ
+amithi	Amity
+amithi	アミティ
+amiti	Amity
+amiti	アミティ
+apurikoltuto	Apricot
+apurikoltuto	アプリコット
+apurikotto	Apricot
+apurikotto	アプリコット
+apurikoxtuto	Apricot
+apurikoxtuto	アプリコット
