@@ -9,6 +9,28 @@ permissions:
   contents: write
 
 jobs:
+  regression-harness:
+    # Engine regression baseline (regtest/): builds the host driver
+    # with the system cc and diffs live engine output against the
+    # committed snapshot. Exit code propagates: 0 green, 1 candidate
+    # set/order change, 2 timing regression, 3 infrastructure
+    # (incl. dictionary identity mismatch). No NDK/JDK needed.
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Build harness
+        run: make -C regtest
+
+      - name: Run regression comparison
+        run: >
+          ./regtest/regtest_bin
+          --dict app/src/main/assets/fugodic-utf8.txt
+          --lexicon app/src/main/assets/pblex.bin
+          --queries regtest/queries.tsv
+          --mode run --out /tmp/regtest-run.json
+
   build:
     runs-on: ubuntu-latest
     steps:
