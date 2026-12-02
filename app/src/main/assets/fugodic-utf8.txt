@@ -290496,3 +290496,4 @@ zettobukku	ZBook
 zettobukku	ゼットブック
 zextutobuxtuku	ZBook
 zextutobuxtuku	ゼットブック
+deru	DELL
