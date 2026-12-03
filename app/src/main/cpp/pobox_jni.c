@@ -361,6 +361,46 @@ Java_net_pitecan_poboxime_PoBoxEngine_nativeSetApproxPass(JNIEnv *env, jobject t
 }
 
 JNIEXPORT void JNICALL
+Java_net_pitecan_poboxime_PoBoxEngine_nativeSetContextBias(JNIEnv *env, jobject thiz,
+                                                           jboolean on) {
+    pobox_set_context_bias(on ? 1 : 0);
+}
+
+JNIEXPORT void JNICALL
+Java_net_pitecan_poboxime_PoBoxEngine_nativeSetContextBoost(JNIEnv *env, jobject thiz,
+                                                             jobjectArray words) {
+    jsize n = words ? (*env)->GetArrayLength(env, words) : 0;
+    const char **list = NULL;
+    jstring *elems = NULL;
+    if (n > 0) {
+        list = (const char **)calloc(n, sizeof(const char *));
+        elems = (jstring *)calloc(n, sizeof(jstring));
+        if (!list || !elems) {
+            free(list); free(elems);
+            return;
+        }
+        for (jsize i = 0; i < n; i++) {
+            elems[i] = (jstring)(*env)->GetObjectArrayElement(env, words, i);
+            list[i] = elems[i]
+                ? (*env)->GetStringUTFChars(env, elems[i], NULL) : NULL;
+        }
+    }
+    /* The engine copies the words; the UTF chars can be
+     * released as soon as the call returns. */
+    pobox_set_context_boost(list, n);
+    if (elems) {
+        for (jsize i = 0; i < n; i++) {
+            if (elems[i] && list[i])
+                (*env)->ReleaseStringUTFChars(env, elems[i], list[i]);
+            if (elems[i])
+                (*env)->DeleteLocalRef(env, elems[i]);
+        }
+    }
+    free(list);
+    free(elems);
+}
+
+JNIEXPORT void JNICALL
 Java_net_pitecan_poboxime_PoBoxEngine_nativeRegister(JNIEnv *env, jobject thiz,
                                                      jbyteArray word,
                                                      jbyteArray pattern) {

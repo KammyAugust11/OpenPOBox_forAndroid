@@ -363,6 +363,93 @@ private fun loadApproxPassPref(): Boolean =
 getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
 .getBoolean(PREF_APPROX_PASS, true)
 
+/** Reads the context-bias preference. */
+private fun loadContextBiasPref(): Boolean =
+getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+.getBoolean(PREF_CONTEXT_BIAS, true)
+
+/** Key of the boost set the engine currently holds: a
+* ContextBias.Category name, "NONE" for a resolved
+* no-boost target (the user set the app's genre to
+* その他), or null when nothing has been pushed yet
+* (or the bias is off). */
+private var lastBiasKey: String? = null
+
+/** Reads the per-app genre settings (written by the
+* genre settings screen) as a packageName -> Genre map.
+* Absent or unparseable entries are simply not in the
+* map, which is what makes an unset app fall through to
+* the table and the time band in ContextBias.resolve. */
+private fun loadUserGenres(): Map<String, ContextBias.Genre> {
+val prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+val map = HashMap<String, ContextBias.Genre>()
+for ((key, value) in prefs.all) {
+if (!key.startsWith(ContextBias.PREF_GENRE_PREFIX)) continue
+val genre = ContextBias.genreFromName(value as? String)
+?: continue
+map[key.substring(ContextBias.PREF_GENRE_PREFIX.length)] = genre
+}
+return map
+}
+
+/**
+ * Context bias: resolve the category of the field
+ * that is starting (user genre setting, then the
+ * package table, then the time-band fallback — see
+ * ContextBias) and push its boost set to the engine
+ * when the resolution changed. A no-boost resolution
+ * pushes an empty set, which the engine treats as a
+ * no-op. With the preference off, the engine bias is
+ * switched off and the candidate order is exactly the
+ * pre-bias one.
+ */
+private fun applyContextBias(attribute: EditorInfo?) {
+if (!loadContextBiasPref()) {
+PoBoxEngine.setContextBias(false)
+lastBiasKey = null
+return
+}
+PoBoxEngine.setContextBias(true)
+// その他（寄せない） switches the context bias off for
+// that app only (resolve() yields no boost for it).
+val category = ContextBias.resolve(
+attribute?.packageName, loadUserGenres()
+)
+val key = category?.name ?: "NONE"
+if (key != lastBiasKey) {
+lastBiasKey = key
+PoBoxEngine.setContextBoost(
+if (category == null) emptyArray()
+else ContextBias.wordsFor(category)
+)
+}
+}
+
+/**
+ * Records the package name of the field that is
+ * starting into the genre settings screen's list (see
+ * ContextBias.PREF_SEEN_PACKAGES). On-device only: the
+ * set lives in this app's SharedPreferences and is
+ * never sent anywhere. Our own package is skipped —
+ * the settings screens are not an input target worth
+ * classifying. Runs regardless of the context-bias
+ * preference: the list is also how the user discovers
+ * which apps there are to classify.
+ */
+private fun recordSeenPackage(packageName: String?) {
+if (packageName.isNullOrEmpty()) return
+if (packageName == this.packageName) return
+val prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+val seen = prefs.getStringSet(
+ContextBias.PREF_SEEN_PACKAGES, emptySet()
+) ?: emptySet()
+if (packageName !in seen) {
+prefs.edit().putStringSet(
+ContextBias.PREF_SEEN_PACKAGES, seen + packageName
+).apply()
+}
+}
+
 /** Reads the long-press assignments: a stored value wins
 * (an empty stored value disables the key), an unset key
 * falls back to the Gboard-style default. */
@@ -489,6 +576,7 @@ reloadHapticsPref()
 longPressMap = loadLongPressPrefs()
 longPressDelayMs = loadLongPressDelayPref()
 PoBoxEngine.setApproxPass(loadApproxPassPref())
+PoBoxEngine.setContextBias(loadContextBiasPref())
 PerfStats.attach(getSharedPreferences(PREFS_NAME, MODE_PRIVATE))
 val prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
 directMode = prefs.getBoolean(PREF_DIRECT_MODE, false)
@@ -784,6 +872,8 @@ reloadHapticsPref()
 reloadLongPressPrefs()
 longPressDelayMs = loadLongPressDelayPref()
 PoBoxEngine.setApproxPass(loadApproxPassPref())
+recordSeenPackage(attribute?.packageName)
+applyContextBias(attribute)
 reloadDynamicEnabledPref()
 privateInput = isPrivateField(attribute)
 clearComposing()
@@ -3382,6 +3472,10 @@ const val PREF_LONGPRESS_DELAY_MS = "longpress_delay_ms"
 // fix90 A/B: the engine's approximate (1-mismatch) candidate
 // pass; absent = on (historical behaviour).
 const val PREF_APPROX_PASS = "approx_pass"
+// Context bias: lift the active context's vocabulary
+// inside its ranking group; absent = on; off = pre-bias
+// ordering.
+const val PREF_CONTEXT_BIAS = "context_bias"
 val LONG_PRESS_DELAY_CHOICES_MS = listOf(150, 200, 250, 300, 400, 500, 650, 800)
 
 /**

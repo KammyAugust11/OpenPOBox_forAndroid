@@ -33,6 +33,19 @@ object PoBoxEngine {
         private set
 
     /**
+     * Context bias: whether candidates in the active
+     * context's boost set are lifted inside their ranking
+     * group (see [setContextBoost]). Remembered here so a
+     * value set before [init] is applied right after it.
+     * The default is on; off reproduces the pre-bias
+     * candidate order exactly.
+     */
+    private var contextBias: Boolean = true
+
+    /** The last boost set handed to [setContextBoost]. */
+    private var contextBoostWords: Array<String>? = null
+
+    /**
      * Total native searches issued since process start
      * (instrumentation only - see PerfStats). The IME diffs this
      * around its auxiliary searches to count how many engine
@@ -161,6 +174,8 @@ object PoBoxEngine {
             indexLearnFile = learnDictFile
             indexMainFile = mainDictFile
             nativeSetApproxPass(approxPass)
+            nativeSetContextBias(contextBias)
+            contextBoostWords?.let { nativeSetContextBoost(it) }
         }
         return isInitialized
     }
@@ -720,6 +735,32 @@ object PoBoxEngine {
         if (isInitialized) nativeSetApproxPass(on)
     }
 
+    /**
+     * Context bias: master switch for the context boost
+     * below. On is the default; off makes the engine skip
+     * every lift, reproducing the pre-bias order exactly.
+     * Takes effect from the next search.
+     */
+    fun setContextBias(on: Boolean) {
+        contextBias = on
+        if (isInitialized) nativeSetContextBias(on)
+    }
+
+    /**
+     * Context bias: replace the boost set with [words]
+     * (the active genre's vocabulary, see ContextBias).
+     * Candidates whose word is in the set are stably
+     * lifted inside their own ranking group — never
+     * across the pinned block, a group boundary or a
+     * group leader. An empty array clears the set (the
+     * bias becomes a no-op). Takes effect from the next
+     * search.
+     */
+    fun setContextBoost(words: Array<String>) {
+        contextBoostWords = words
+        if (isInitialized) nativeSetContextBoost(words)
+    }
+
     fun setContext(text: String) {
         if (isInitialized) nativeSetContext(text.toByteArray(Charsets.UTF_8))
         clearExactCache()
@@ -1021,6 +1062,8 @@ object PoBoxEngine {
     private external fun nativeRoma2Kana(romaji: ByteArray): ByteArray?
     private external fun nativeSetContext(word: ByteArray)
     private external fun nativeSetApproxPass(on: Boolean)
+    private external fun nativeSetContextBias(on: Boolean)
+    private external fun nativeSetContextBoost(words: Array<String>)
     private external fun nativeClearContext()
     private external fun nativeConvert(pattern: ByteArray): Array<ByteArray>?
     private external fun nativeConvertSelect(index: Int)

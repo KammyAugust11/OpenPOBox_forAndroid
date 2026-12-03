@@ -76,6 +76,18 @@ void pobox_searchmode(POBOX_INT mode);
 // fix90: runtime gate for the approximate (1-mismatch) scan
 // pass in search_impl; 1 = on (historical behaviour, default).
 void pobox_set_approx_pass(POBOX_INT on);
+// Context bias: stably lift candidates whose surface word
+// is in the active context boost set inside their fix113
+// ranking group (never across the pinned block, a group
+// boundary, or a group leader); 1 = on (default; env
+// POBOX_CONTEXT_BIAS=0 also disables).  See
+// docs/context-bias-v0.md.
+void pobox_set_context_bias(POBOX_INT on);
+// Replace the boost set (UTF-8 surface words); an empty
+// set makes the bias a no-op.  On the host, the env var
+// POBOX_CONTEXT_BOOST (comma-separated words) seeds the
+// set when this has never been called.
+void pobox_set_context_boost(const char *const *words, POBOX_INT nwords);
 // 9080X experimental reading normalization (branch-only):
 // canonicalize a romaji reading (romaji -> kana -> canonical
 // romaji) so spelling variants reach the same dictionary

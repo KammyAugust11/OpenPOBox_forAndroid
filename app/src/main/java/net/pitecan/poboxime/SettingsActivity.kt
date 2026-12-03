@@ -87,6 +87,47 @@ class SettingsActivity : Activity() {
                 prefs.edit().putBoolean(PREF_APPROX_PASS, checked).apply()
             }
         })
+        // ---- context bias ----
+        layout.addView(TextView(this).apply {
+            text = "コンテキストバイアス"
+            textSize = 18f
+            layoutParams = rowParams(pad)
+        })
+        layout.addView(TextView(this).apply {
+            text = "入力先のアプリのジャンル（仕事チャット／仕事文書／" +
+                "私用／SNS／ゲームなど）と時間帯に合わせて、その場に" +
+                "合った語彙の候補を、候補グループの中で前に寄せます。" +
+                "候補の集合、先頭候補、文脈・学習で固定された候補の" +
+                "位置は変わりません。標準はONで、OFFにすると従来の" +
+                "並びに完全に戻ります。"
+            layoutParams = rowParams(pad / 2)
+        })
+        layout.addView(Switch(this).apply {
+            text = "コンテキストバイアスを使う"
+            isChecked = prefs.getBoolean(PREF_CONTEXT_BIAS, true)
+            layoutParams = rowParams(pad / 2)
+            setOnCheckedChangeListener { _, checked ->
+                prefs.edit().putBoolean(PREF_CONTEXT_BIAS, checked).apply()
+            }
+        })
+        layout.addView(TextView(this).apply {
+            text = "アプリごとのジャンルは専用画面で指定できます。" +
+                "指定したアプリは、既定のアプリ表や時間帯より" +
+                "優先されます。"
+            layoutParams = rowParams(pad / 2)
+        })
+        layout.addView(Button(this).apply {
+            text = "アプリ別ジャンル設定を開く"
+            layoutParams = rowParams(pad / 2)
+            setOnClickListener {
+                startActivity(
+                    Intent(
+                        this@SettingsActivity,
+                        AppCategoryActivity::class.java
+                    )
+                )
+            }
+        })
         // ---- assist keyboards ----
         layout.addView(TextView(this).apply {
             text = "アシストキーボード"
@@ -426,6 +467,7 @@ class SettingsActivity : Activity() {
         const val PREF_LONGPRESS_PREFIX = "longpress_"
         const val PREF_LONGPRESS_DELAY_MS = "longpress_delay_ms"
         const val PREF_APPROX_PASS = "approx_pass"
+        const val PREF_CONTEXT_BIAS = "context_bias"
         const val LONG_PRESS_DELAY_DEFAULT_MS = 500
 
         // Mirror of the service's LONG_PRESS_DELAY_CHOICES_MS.
