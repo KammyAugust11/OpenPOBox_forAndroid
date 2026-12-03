@@ -1223,6 +1223,226 @@ void pobox_set_approx_pass(POBOX_INT on)
 	approx_pass_enabled = (on ? 1 : 0);
 }
 
+/////////////////////////////////////////////////////////////////
+//
+//	Context bias (design: docs/context-bias-v0.md).
+//
+//	The candidate order used to be context-free: the same
+//	reading produced the same list in a work chat and in a
+//	private chat.  The Kotlin side resolves a genre for
+//	the current input target (app package, time-band
+//	fallback) and hands the engine a small boost set of
+//	words typical for that genre.  Candidates whose
+//	surface word is in the set are lifted forward inside
+//	their own fix113 ranking group - never across the
+//	pinned block or a group boundary, and never past a
+//	group's leader (see bias_lift_range).  The lift runs
+//	after the MAXCANDS truncation, so it only permutes
+//	the visible list: the candidate set is identical
+//	with the bias on and off, and collection, the scans
+//	and the conversion path are untouched.
+//
+//	The exact group and the approximate/fallback group
+//	are lifted separately, each as a single ranking
+//	group.
+//
+//	Switch: default ON, lazily read from the
+//	POBOX_CONTEXT_BIAS environment variable ("0" = off);
+//	pobox_set_context_bias() overrides it.  The boost
+//	set is replaced wholesale by
+//	pobox_set_context_boost(); on the host,
+//	POBOX_CONTEXT_BOOST (comma-separated UTF-8 words)
+//	seeds it when the setter has never been called -
+//	that is how regtest exercises the bias.
+//
+/////////////////////////////////////////////////////////////////
+
+static int bias_flag = -1;
+
+static int
+bias_on(void)
+{
+	if(bias_flag < 0){
+		const char *e = getenv("POBOX_CONTEXT_BIAS");
+		bias_flag = (e != NULL && strcmp(e,"0") == 0) ? 0 : 1;
+	}
+	return bias_flag;
+}
+
+void
+pobox_set_context_bias(POBOX_INT on)
+{
+	bias_flag = (on ? 1 : 0);
+}
+
+/* Boost word set: exact surface-word membership in a
+ * small open-addressing hash (FNV-1a). */
+#define BIAS_SET_SIZE 512
+#define BIAS_MAX_WORDS 256
+static char *bias_words[BIAS_SET_SIZE];
+static int bias_nwords = 0;
+static int bias_set_by_api = 0;
+static int bias_env_loaded = 0;
+
+static unsigned int
+bias_hash(const char *s)
+{
+	unsigned int h = 2166136261u;
+	while(*s){
+		h ^= (unsigned char)*s++;
+		h *= 16777619u;
+	}
+	return h;
+}
+
+static void
+bias_set_clear(void)
+{
+	int i;
+	for(i=0;i<BIAS_SET_SIZE;i++){
+		if(bias_words[i]){ free(bias_words[i]); bias_words[i] = NULL; }
+	}
+	bias_nwords = 0;
+}
+
+static void
+bias_set_add(const char *w)
+{
+	unsigned int h;
+	int i;
+	if(bias_nwords >= BIAS_MAX_WORDS) return;
+	h = bias_hash(w) & (BIAS_SET_SIZE - 1);
+	for(i=0;i<BIAS_SET_SIZE;i++){
+		int slot = (h + i) & (BIAS_SET_SIZE - 1);
+		if(bias_words[slot] == NULL){
+			bias_words[slot] = strdup(w);
+			bias_nwords++;
+			return;
+		}
+		if(strcmp(bias_words[slot],w) == 0) return;
+	}
+}
+
+void
+pobox_set_context_boost(const char *const *words, POBOX_INT nwords)
+{
+	int i;
+	bias_set_by_api = 1;
+	bias_set_clear();
+	if(words == NULL) return;
+	for(i=0;i<nwords;i++)
+		if(words[i] && words[i][0]) bias_set_add(words[i]);
+}
+
+static void
+bias_env_load(void)
+{
+	const char *e, *p;
+	char tok[128];
+	if(bias_env_loaded || bias_set_by_api) return;
+	bias_env_loaded = 1;
+	e = getenv("POBOX_CONTEXT_BOOST");
+	if(e == NULL || *e == '\0') return;
+	p = e;
+	for(;;){
+		const char *comma = strchr(p,',');
+		size_t len = comma ? (size_t)(comma - p) : strlen(p);
+		if(len > 0 && len < sizeof(tok)){
+			memcpy(tok,p,len);
+			tok[len] = '\0';
+			bias_set_add(tok);
+		}
+		if(comma == NULL) break;
+		p = comma + 1;
+	}
+}
+
+static int
+bias_is_boosted(const char *w)
+{
+	unsigned int h;
+	int i;
+	if(bias_nwords == 0) return 0;
+	h = bias_hash(w) & (BIAS_SET_SIZE - 1);
+	for(i=0;i<BIAS_SET_SIZE;i++){
+		int slot = (h + i) & (BIAS_SET_SIZE - 1);
+		if(bias_words[slot] == NULL) return 0;
+		if(strcmp(bias_words[slot],w) == 0) return 1;
+	}
+	return 0;
+}
+
+static int
+bias_active(void)
+{
+	if(!bias_on()) return 0;
+	bias_env_load();
+	return bias_nwords > 0;
+}
+
+/* Stably lift the boosted candidates of [lo,hi) ahead of
+ * the non-boosted ones, keeping the relative order inside
+ * each class.  The range leader keeps its slot unless it
+ * is itself boosted (then it is the first boosted
+ * candidate anyway), so bias can never take a group's
+ * head from a non-boosted leader.  cands and candspat
+ * move together. */
+static void
+bias_lift_range(PoBoxSearchContext *ctx, int lo, int hi)
+{
+	UCHAR *cands[POBOX_COLLECT_MAX];
+	UCHAR *pats[POBOX_COLLECT_MAX];
+	int i, out = 0, start;
+	if(hi - lo < 2) return;
+	start = bias_is_boosted((const char*)ctx->cands[lo]) ? lo : lo + 1;
+	for(i=start;i<hi;i++)
+		if(bias_is_boosted((const char*)ctx->cands[i])){
+			cands[out] = ctx->cands[i];
+			pats[out] = ctx->candspat[i];
+			out++;
+		}
+	for(i=start;i<hi;i++)
+		if(!bias_is_boosted((const char*)ctx->cands[i])){
+			cands[out] = ctx->cands[i];
+			pats[out] = ctx->candspat[i];
+			out++;
+		}
+	for(i=0;i<out;i++){
+		ctx->cands[start+i] = cands[i];
+		ctx->candspat[start+i] = pats[i];
+	}
+}
+
+/* The no-ranking path has no pin partition, but the
+ * context segment's candidates (ctxpin) still keep their
+ * exact positions: lift only inside maximal runs of
+ * unpinned positions, separately in the exact segment
+ * and in the whole approximate/fallback segment. */
+static void
+bias_lift_fallback(PoBoxSearchContext *ctx, const int *pinned, int exact_end)
+{
+	int n = ctx->ncands;
+	int ee = exact_end < n ? exact_end : n;
+	int s = 0;
+	while(s < ee){
+		int t;
+		if(pinned[s]){ s++; continue; }
+		t = s + 1;
+		while(t < ee && !pinned[t]) t++;
+		bias_lift_range(ctx,s,t);
+		s = t;
+	}
+	s = ee;
+	while(s < n){
+		int t;
+		if(pinned[s]){ s++; continue; }
+		t = s + 1;
+		while(t < n && !pinned[t]) t++;
+		bias_lift_range(ctx,s,t);
+		s = t;
+	}
+}
+
 /* Turn the hiragana of an EUC-JP string into katakana, in place
  * (lead byte A4 -> A5).  This used to be an inline loop stepping
  * two bytes at a time over the whole string - but the string
@@ -1980,8 +2200,14 @@ search_impl(PoBoxSearchContext *ctx, UCHAR *pat)
 	 * the ranking section below. */
 	if(rank_on() && pblex_ready())
 		rank_candidates(ctx,ctxpin,exact_end);
-	else
+	else {
 		cand_truncate(ctx,MAXCANDS);
+		/* Context bias: the same lift as the ranking
+		 * path, over the truncated scan-order list;
+		 * context-pinned positions keep their places
+		 * (see bias_lift_fallback). */
+		if(bias_active()) bias_lift_fallback(ctx,ctxpin,exact_end);
+	}
 
 	return ctx->ncands;
 }
@@ -2466,6 +2692,19 @@ rank_candidates(PoBoxSearchContext *ctx, const int *pinned, int exact_end)
 		ctx->candspat[i] = candspat[i];
 	}
 	cand_truncate(ctx,MAXCANDS);
+	/* Context bias: with the visible list fixed, lift
+	 * boosted candidates inside the exact group and
+	 * inside the approximate/fallback group separately.
+	 * The pinned block [0,j) is never touched, and each
+	 * group's leader is protected by the lift's own
+	 * rule. */
+	if(bias_active()){
+		int n2 = ctx->ncands;
+		int pin_end = j < n2 ? j : n2;
+		int ex_end = split < n2 ? split : n2;
+		if(ex_end > pin_end) bias_lift_range(ctx,pin_end,ex_end);
+		if(n2 > ex_end) bias_lift_range(ctx,ex_end,n2);
+	}
 }
 
 /* ---- emitter: EUC-JP kana -> canonical romaji ---- */
