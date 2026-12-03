@@ -202,3 +202,9 @@ sym006	legacy_rank	search	yukidaruma		Snowman was entirely absent before fix116 
 sym007	legacy_rank	search	supe-do		Card suits were entirely absent before fix116 (symbols layer); supe-do must surface the spade.
 sym008	legacy_rank	search	amagasa		Umbrella was entirely absent before fix116 (symbols layer). Bare ame is saturated: umbrella sits at the 40-candidate window edge in isolation and is pushed out in full-suite context, so amagasa is the guarded reachable path.
 sym009	legacy_rank	search	shiromaru		White circle must surface under shiromaru (fix116 specific-name path for the saturated maru reading).
+brw001	legacy_rank	search	gekko-		Gecko engine was entirely absent before fix117 (browser layer); gekko- must surface Gecko and its katakana name.
+brw002	legacy_rank	search	kuromiumu		Chromium was entirely absent before fix117 (browser layer); kuromiumu must surface Chromium and its katakana name.
+brw003	legacy_rank	search	faiafokkusu		Firefox had only the English surface before fix117; faiafokkusu must surface Firefox plus the katakana surface added by the browser layer.
+brw004	legacy_rank	search	kakuchoukinou		Extensions (kakuchoukinou) were entirely absent before fix117 (browser layer); the concept term must surface.
+brw005	legacy_rank	search	webukitto		WebKit was entirely absent before fix117 (browser layer); webukitto must surface WebKit and its katakana name.
+brw006	legacy_rank	search	vivarudi		Vivaldi was entirely absent before fix117 (browser layer); vivarudi must surface Vivaldi and its katakana name.
