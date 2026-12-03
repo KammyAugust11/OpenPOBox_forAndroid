@@ -193,3 +193,12 @@ gov002	legacy_rank	search	kouseiroudoushou		厚生労働省 was entirely absent 
 gov003	legacy_rank	search	kokudokoutsushou		国土交通省 was entirely absent before fix104; must stay reachable at the top.
 gov004	legacy_rank	search	keikichou		経企庁 was removed in fix104 (abolished 2001); it must NOT come back. 警視庁 surfacing instead is correct.
 gov005	legacy_rank	search	ookurashou		大蔵省 was removed in fix104 (renamed 財務省 in 2001); it must NOT come back.
+sym001	legacy_rank	search	ha-to		Hearts were entirely absent before fix116 (symbols layer); ha-to must surface both white and black hearts.
+sym002	legacy_rank	search	hoshi		Star marks must stay reachable under hoshi (symbols layer fix116 locks this in).
+sym003	legacy_rank	search	onpu		Musical notes: onpu must surface the note set including the beamed pair added in fix116.
+sym004	legacy_rank	search	kigou		Catch-all symbol reading (fix116): the kigou palette surfaces (star at rank ~18 from the base dict). MAXCANDS=40 caps the returned list, so the fix116 core set extends the collected tail; specific names are the reachable path.
+sym005	legacy_rank	search	kuromaru		Circle marks: bare maru is saturated (40-candidate window, pre-existing), so the specific names carry reachability; kuromaru must surface the black circle near the top.
+sym006	legacy_rank	search	yukidaruma		Snowman was entirely absent before fix116 (symbols layer); bare yuki is saturated, so yukidaruma is the reachable path and must surface it.
+sym007	legacy_rank	search	supe-do		Card suits were entirely absent before fix116 (symbols layer); supe-do must surface the spade.
+sym008	legacy_rank	search	amagasa		Umbrella was entirely absent before fix116 (symbols layer). Bare ame is saturated: umbrella sits at the 40-candidate window edge in isolation and is pushed out in full-suite context, so amagasa is the guarded reachable path.
+sym009	legacy_rank	search	shiromaru		White circle must surface under shiromaru (fix116 specific-name path for the saturated maru reading).
