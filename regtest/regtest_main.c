@@ -219,6 +219,55 @@ static int do_pre_steps(Query *q) {
             pobox_select(atoi(colon + 1));
         } else if (strncmp(tok, "context:", 8) == 0) {
             pobox_context((unsigned char *)(tok + 8), (POBOX_INT)strlen(tok + 8));
+        } else if (strncmp(tok, "epoch:", 6) == 0) {
+            /* typo model v1: inject a fake input-session epoch */
+            pobox_typo_set_epoch(atoi(tok + 6));
+        } else if (strncmp(tok, "tnote:", 6) == 0) {
+            /* typo model v1: record one pair event directly
+             * (tnote:<typed><intended>), bypassing extraction
+             * so table mechanics can be scripted. */
+            if (tok[6] == 0 || tok[7] == 0 || tok[8] != 0) { rc = -1; break; }
+            pobox_typo_learn_note((unsigned char)tok[6], (unsigned char)tok[7]);
+        } else if (strncmp(tok, "tlcheck:", 8) == 0 ||
+                   strncmp(tok, "tlcheckx:", 9) == 0) {
+            /* typo model v1: assert a learned pair's state.
+             * tlcheck:<typed><intended>:<count>:<epochs>
+             *   count/epochs are minimums;
+             * tlcheckx: same, but the count must match
+             *   exactly (decay scripts, where every event is
+             *   scripted).  A failed assertion fails the
+             *   query (exit 3), like a bad reference. */
+            int exact = (tok[7] == 'x');
+            const char *p = tok + (exact ? 9 : 8);
+            int cnt = -1, epo = -1, found;
+            char *c1, *c2;
+            if (p[0] == 0 || p[1] == 0 || p[2] != ':') { rc = -1; break; }
+            c1 = (char *)p + 3;
+            c2 = strchr(c1, ':');
+            if (!c2) { rc = -1; break; }
+            found = pobox_typo_learn_lookup((unsigned char)p[0],
+                                            (unsigned char)p[1], &cnt, &epo);
+            if (!found || epo < atoi(c2 + 1) ||
+                (exact ? cnt != atoi(c1) : cnt < atoi(c1))) {
+                fprintf(stderr,
+                        "regtest: %s failed for pair (%c,%c): found=%d count=%d epochs=%d, wanted count %s %d, epochs >= %d\n",
+                        exact ? "tlcheckx" : "tlcheck", p[0], p[1],
+                        found, cnt, epo, exact ? "==" : ">=", atoi(c1),
+                        atoi(c2 + 1));
+                rc = -1; break;
+            }
+        } else if (strncmp(tok, "tlgone:", 7) == 0) {
+            /* typo model v1: assert a pair is NOT in the
+             * learned table (eviction scripts). */
+            int cnt = -1, epo = -1;
+            if (tok[7] == 0 || tok[8] == 0 || tok[9] != 0) { rc = -1; break; }
+            if (pobox_typo_learn_lookup((unsigned char)tok[7],
+                                        (unsigned char)tok[8], &cnt, &epo)) {
+                fprintf(stderr,
+                        "regtest: tlgone failed for pair (%c,%c): still present (count=%d epochs=%d)\n",
+                        tok[7], tok[8], cnt, epo);
+                rc = -1; break;
+            }
         } else { rc = -1; break; }
     }
     free(copy);

@@ -16,6 +16,7 @@ import android.widget.RadioGroup
 import android.widget.ScrollView
 import android.widget.Switch
 import android.widget.TextView
+import android.widget.Toast
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -85,6 +86,50 @@ class SettingsActivity : Activity() {
             layoutParams = rowParams(pad / 2)
             setOnCheckedChangeListener { _, checked ->
                 prefs.edit().putBoolean(PREF_APPROX_PASS, checked).apply()
+            }
+        })
+        // ---- personal typo model ----
+        layout.addView(TextView(this).apply {
+            text = "個人タイポモデル"
+            textSize = 18f
+            layoutParams = rowParams(pad)
+        })
+        layout.addView(TextView(this).apply {
+            text = "近似一致の候補のうち、QWERTY隣接キーや母音の" +
+                "取り違えのような「あり得る打ち間違い」でたどり" +
+                "着ける語を前に、あり得ない置換の語を後にする" +
+                "重み付けです。完全一致の候補の順序は変わり" +
+                "ません。標準はOFFで、ONにすると有効になり、" +
+                "OFFでは従来の並びに完全に戻ります。"
+            layoutParams = rowParams(pad / 2)
+        })
+        layout.addView(Switch(this).apply {
+            text = "個人タイポモデルを使う"
+            isChecked = prefs.getBoolean(PREF_TYPO_MODEL, false)
+            layoutParams = rowParams(pad / 2)
+            setOnCheckedChangeListener { _, checked ->
+                prefs.edit().putBoolean(PREF_TYPO_MODEL, checked).apply()
+            }
+        })
+        layout.addView(TextView(this).apply {
+            text = "さらに、近似候補の中から埋もれた語を選ぶと、" +
+                "その打ち間違いの置換パターンを端末内だけで学習" +
+                "します（タイポモデル v1）。同じパターンが複数" +
+                "セッションで繰り返し確認されると、そのパターン" +
+                "の候補が前に出るようになります。学習はこの" +
+                "端末の外に出ません。"
+            layoutParams = rowParams(pad / 2)
+        })
+        layout.addView(Button(this).apply {
+            text = "タイポ学習をリセット"
+            layoutParams = rowParams(pad / 2)
+            setOnClickListener {
+                PoBoxEngine.resetTypoLearning(this@SettingsActivity)
+                Toast.makeText(
+                    this@SettingsActivity,
+                    "タイポ学習をリセットしました",
+                    Toast.LENGTH_SHORT
+                ).show()
             }
         })
         // ---- context bias ----
@@ -467,6 +512,7 @@ class SettingsActivity : Activity() {
         const val PREF_LONGPRESS_PREFIX = "longpress_"
         const val PREF_LONGPRESS_DELAY_MS = "longpress_delay_ms"
         const val PREF_APPROX_PASS = "approx_pass"
+        const val PREF_TYPO_MODEL = "typo_model"
         const val PREF_CONTEXT_BIAS = "context_bias"
         const val LONG_PRESS_DELAY_DEFAULT_MS = 500
 

@@ -89,7 +89,35 @@ malformed baseline, malformed query rows, failed queries) /
 TAB-separated: `id, category, kind (search|convert), input,
 pre_steps, note`. `note` is required — a query without a stated
 reason does not belong in the set. `pre_steps` tokens:
-`approx:on|off`, `select:<query-id>:<index>`, `context:<word>`.
+`approx:on|off`, `select:<query-id>:<index>`, `context:<word>`,
+and (typo model v1) `epoch:<n>`, `tnote:<typed><intended>`,
+`tlcheck:<pair>:<count>:<epochs>`, `tlcheckx:` (exact count),
+`tlgone:<pair>`.
+
+Typo model v1 has its own gate sets (`queries_typolearn.tsv`,
+`queries_typolearn_decay.tsv`) and runner:
+`sh regtest/typo_learn_gates.sh` executes acceptance gates
+(a)–(g) — promotion, isolation, cold-start identity with the
+main suite, decay, eviction, timing — against throwaway
+tables in a temp dir. Stateful gate sets must run with
+`--repeat 1` so each pre-step chain executes exactly once.
+On the merged line the typo model defaults OFF, so the
+script's learning runs set `POBOX_TYPO_MODEL=1` explicitly;
+its main-suite run does not (it verifies the shipped
+default).
+
+Typo model v2 (research edition, docs/typo-model-v2.md) adds
+the `typo_transpo` rows in `queries_typo.tsv` (typo051 and
+transpo001–004: two long-tail rescues, a no-change control,
+the kotoro saturation proof). On the 9080X line the transpo
+rows lived in `queries.tsv` because the model defaulted on
+there; here the main suite runs at the shipped default
+(model off), so the typo-ON proofs live in the typo suite,
+run with `POBOX_TYPO_MODEL=1`. v2.1 adds the saturation
+trigger (the approximate group alone filling the window
+also fires the pass; rescues displace the implausible
+tail). The transposition pass can be switched off for A/B
+diffs with POBOX_TYPO_TRANSPO=0.
 
 Timing policy (from the design): medians of `--repeat` samples
 (first sample is warm-up), relative budgets only — never absolute

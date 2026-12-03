@@ -33,6 +33,21 @@ object PoBoxEngine {
         private set
 
     /**
+     * Personal typo model (merged from the 9080X line in
+     * fix118; design: docs/typo-model-v0.md, -v1.md,
+     * -v2.md): whether approximate-pass rescues are
+     * weighted by substitution plausibility (seeded +
+     * learned confusion pairs) with the syllable-
+     * transposition fallback. Remembered here so a value
+     * set before [init] is applied right after it. The
+     * default on the merged line is OFF; on the 9080X line
+     * it was on. Off reproduces the pre-model ordering
+     * exactly.
+     */
+    private var typoModel: Boolean = false
+        private set
+
+    /**
      * Context bias: whether candidates in the active
      * context's boost set are lifted inside their ranking
      * group (see [setContextBoost]). Remembered here so a
@@ -139,6 +154,11 @@ object PoBoxEngine {
     private const val PREF_LEX_ASSET_HASH = "lexicon_asset_hash"
     private const val PREF_LEX_APK_TIME = "lexicon_apk_time"
 
+    /** Typo model v1's learned-pair table, written by the
+     * engine next to the learning dictionary (its own
+     * path is "<learndic path>.typo"). */
+    private const val TYPO_LEARN_FILE = "learndic.typo"
+
     init {
         System.loadLibrary("pobox")
     }
@@ -174,6 +194,7 @@ object PoBoxEngine {
             indexLearnFile = learnDictFile
             indexMainFile = mainDictFile
             nativeSetApproxPass(approxPass)
+            nativeSetTypoModel(typoModel)
             nativeSetContextBias(contextBias)
             contextBoostWords?.let { nativeSetContextBoost(it) }
         }
@@ -736,6 +757,46 @@ object PoBoxEngine {
     }
 
     /**
+     * Personal typo model: weight the approximate pass's
+     * rescues by substitution plausibility (QWERTY
+     * neighbours and vowel slips first), learn the user's
+     * own substitution pairs on-device (v1), and rescue
+     * syllable transpositions (v2). Off is the merged
+     * line's default; off reproduces the pre-model
+     * candidate order exactly. Takes effect from the next
+     * search.
+     */
+    fun setTypoModel(on: Boolean) {
+        typoModel = on
+        if (isInitialized) nativeSetTypoModel(on)
+    }
+
+    /**
+     * Typo model v1: advance the learning epoch (one
+     * epoch = one input session). The service calls this
+     * at every input start; pair evidence is only trusted
+     * once it spans at least two epochs, and idle pairs
+     * decay over epoch time.
+     */
+    fun bumpTypoEpoch() {
+        if (isInitialized) nativeTypoEpochBump()
+    }
+
+    /**
+     * Typo model v1: forget every learned substitution
+     * pair. The native side clears its in-memory table
+     * and deletes the table file (filesDir/learndic.typo,
+     * next to the learning dictionary); when the engine
+     * is not running in this process there is no in-memory
+     * table, so deleting the file here is the whole reset
+     * (and a no-op duplicate when it is running).
+     */
+    fun resetTypoLearning(context: Context) {
+        if (isInitialized) nativeResetTypoLearning()
+        runCatching { File(context.filesDir, TYPO_LEARN_FILE).delete() }
+    }
+
+    /**
      * Context bias: master switch for the context boost
      * below. On is the default; off makes the engine skip
      * every lift, reproducing the pre-bias order exactly.
@@ -1062,6 +1123,9 @@ object PoBoxEngine {
     private external fun nativeRoma2Kana(romaji: ByteArray): ByteArray?
     private external fun nativeSetContext(word: ByteArray)
     private external fun nativeSetApproxPass(on: Boolean)
+    private external fun nativeSetTypoModel(on: Boolean)
+    private external fun nativeTypoEpochBump()
+    private external fun nativeResetTypoLearning()
     private external fun nativeSetContextBias(on: Boolean)
     private external fun nativeSetContextBoost(words: Array<String>)
     private external fun nativeClearContext()

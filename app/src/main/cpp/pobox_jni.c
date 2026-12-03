@@ -361,6 +361,26 @@ Java_net_pitecan_poboxime_PoBoxEngine_nativeSetApproxPass(JNIEnv *env, jobject t
 }
 
 JNIEXPORT void JNICALL
+Java_net_pitecan_poboxime_PoBoxEngine_nativeSetTypoModel(JNIEnv *env, jobject thiz,
+                                                         jboolean on) {
+    pobox_set_typo_model(on ? 1 : 0);
+}
+
+JNIEXPORT void JNICALL
+Java_net_pitecan_poboxime_PoBoxEngine_nativeTypoEpochBump(JNIEnv *env, jobject thiz) {
+    /* Typo model v1: one epoch = one input session; the
+     * service bumps it at every input start. */
+    pobox_typo_epoch_bump();
+}
+
+JNIEXPORT void JNICALL
+Java_net_pitecan_poboxime_PoBoxEngine_nativeResetTypoLearning(JNIEnv *env, jobject thiz) {
+    /* Typo model v1: forget every learned pair and
+     * delete the table file ("<learndic>.typo"). */
+    pobox_typo_learn_reset();
+}
+
+JNIEXPORT void JNICALL
 Java_net_pitecan_poboxime_PoBoxEngine_nativeSetContextBias(JNIEnv *env, jobject thiz,
                                                            jboolean on) {
     pobox_set_context_bias(on ? 1 : 0);

@@ -1,0 +1,21 @@
+# Typo-model v1 gate set: promotion (a) + isolation (b).
+# Run with --repeat 1 (pre-steps must execute exactly once).
+# The baseline is this same file run with POBOX_TYPO_LEARN=0;
+# see regtest/typo_learn_gates.sh.  Teacher selections pick
+# three DIFFERENT buried rescues sharing the pair (o -> u):
+# after the first selection of a word the learning
+# dictionary pins it, so repetition of one word cannot
+# (and must not) accumulate evidence - diversity of
+# rescues is what the pair table learns from.
+# RE-PROBED in the research edition (docs/typo-model-v2.md):
+# the v1 probe pair (i -> u) measured 379 in the Typing37K
+# matrix and became a STRONG seed pair, so grading alone
+# already lifts its rescues and the learned-tier lift is no
+# longer observable.  (o -> u) measured 52 (weak seed), so
+# the learned tier remains strictly observable here.
+tl_s_toukoo	typolearn	search	toukoo		Source row: candidate list of toukoo (index 5 = toukou/school, pair o->u).
+tl_s_seikoo	typolearn	search	seikoo		Source row: candidate list of seikoo (index 4 = seikou/craft, pair o->u).
+tl_s_saikoo	typolearn	search	saikoo		Source row: candidate list of saikoo (index 3 = saikou, pair o->u).
+tl_iso	typolearn	search	haradas	epoch:1;select:tl_s_toukoo:5;select:tl_s_seikoo:4;epoch:2;select:tl_s_saikoo:3	Isolation (b): the teaching chain runs first; this query has no o typed, so no candidate can carry the pair (o,u) and the order must stay exactly the untaught order.
+tl_teach	typolearn	search	koukoo	epoch:1;select:tl_s_toukoo:5;select:tl_s_seikoo:4;epoch:2;select:tl_s_saikoo:3	Promotion (a): koukou (pair o->u, never selected itself) must lift into the learned tier at the head of the approximate group (baseline index 5); the candidate set must not change.
+tl_state	typolearn	search	haradas	tlcheck:ou:3:2	State assertion: the selection chain recorded pair (o,u) at least 3 times across at least 2 epochs. This row's candidate list is not compared (with POBOX_TYPO_LEARN=0 the assertion fails by design).

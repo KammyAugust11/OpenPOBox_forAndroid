@@ -37,7 +37,7 @@ static long timeend()
 
 #define MAXWORDLEN 200
 
-/* 9080X experimental reading normalization: switch state and
+/* Reading normalization: switch state and
  * the canonicalizer are defined in the search section below
  * (they need rktable); pobox_usedict() above that section
  * already calls them, hence these forward declarations.
@@ -47,13 +47,25 @@ static int norm_normalize_uncached(const unsigned char *in, unsigned char *out, 
 struct Dict;
 static void dict_head_refresh(struct Dict *dict);
 
-/* 9080X step 8 (branch-only): pblex-cost ranking of predictive
+/* pblex ranking: pblex-cost ranking of predictive
  * candidates, defined in the ranking section below (it needs
  * the step-7 romaji parser).  pinned[] marks, per candidate
  * index, the candidates the context segment added. */
 static void rank_candidates(struct PoBoxSearchContext *ctx, const int *pinned,
 	int exact_end);
 static int rank_on(void);
+
+/* Typo model v2 (research edition): the syllable-
+ * transposition fallback segment, defined in the typo
+ * section below and called from search_impl. */
+static void transpo_segment(struct PoBoxSearchContext *ctx, UCHAR *pat,
+	int exact_end);
+
+/* Typo model: learning-dictionary membership test,
+ * defined in the ranking section below; the
+ * transposition pool eviction consults it so a
+ * rank-pinned candidate is never a victim. */
+static int rank_is_learned(struct PoBoxSearchContext *ctx, int idx);
 
 /* Most entries a writable (learning) dictionary keeps.  Every
  * selection adds up to two entries and nothing ever removed
@@ -629,7 +641,7 @@ POBOX_INT pobox_usedict(POBoxDict *pbdict)
 				}
 			}
 #endif
-			/* 9080X experimental normalization (see the
+			/* Reading normalization (see the
 			 * normalization section below): with the switch
 			 * on, a READ-ONLY dictionary's patterns are
 			 * rewritten to canonical romaji once, here,
@@ -1151,7 +1163,7 @@ int pobox_internal_entry(int d, int i, const unsigned char **pat,
 
 #define MAXCANDS 40
 
-/* 9080X step 8: internal collection cap.  A search collects
+/* pblex ranking: internal collection cap.  A search collects
  * up to this many candidates so the pblex-cost ranking (see
  * rank_candidates) has something to rank; the list is then
  * truncated back to MAXCANDS before search_impl returns, so
@@ -1169,6 +1181,30 @@ int pobox_internal_entry(int d, int i, const unsigned char **pat,
 struct PoBoxSearchContext {
 	UCHAR *cands[POBOX_COLLECT_MAX];
 	UCHAR *candspat[POBOX_COLLECT_MAX];
+	/* Typo model v0: per-candidate substitution tier
+	 * (0 = plausible / not a rescue, 1 = other rescue),
+	 * parallel to cands[]; see the typo model section. */
+	int candpen[POBOX_COLLECT_MAX];
+	const UCHAR *querypat;	/* query of the running search */
+	/* Typo model v1: a private copy of the query
+	 * pattern for the selection hook.  querypat points
+	 * into the caller's buffer, which does not outlive
+	 * the search (the JNI frees it), while the hook runs
+	 * at selection time; search patterns are at most
+	 * 100 bytes (search_impl's guard). */
+	char querybuf[128];
+	/* Typo model v1: index of the first
+	 * approximate/fallback-group candidate in the final
+	 * (ordered, truncated) list, or -1 when the last
+	 * search produced no such group.  Set at the end of
+	 * search finalization; the selection hook reads it
+	 * to tell a buried rescue from the group's leader. */
+	int approx_start;
+	int collect_approx;	/* 1 while the mismatch-1 segment runs */
+	/* Typo model v2 (research edition): 1 while the
+	 * syllable-transposition variant pass runs; candidates
+	 * collected then carry the transposition tier. */
+	int collect_transpo;
 	int ncands;
 	int exact;
 	int approximate;
@@ -1225,29 +1261,631 @@ void pobox_set_approx_pass(POBOX_INT on)
 
 /////////////////////////////////////////////////////////////////
 //
-//	Context bias (design: docs/context-bias-v0.md).
+//	Personal typo model v0 (design:
+//	docs/typo-model-v0.md).
+//
+//	The approximate pass above rescues every word whose
+//	reading differs from the typed one by a single character,
+//	treating all substitutions as equally likely.  This model
+//	scores the substitution itself: a rescue whose single
+//	substitution is a plausible finger slip (a seeded
+//	confusion pair - QWERTY-adjacent keys, vowel confusions)
+//	is ordered ahead of an implausible one inside the
+//	approximate/fallback ranking group.  Collection is
+//	untouched (same scans, same candidates, no extra pass);
+//	the tier is computed once per collected approximate
+//	candidate and consulted only by the group-2 ordering.
+//
+//	Switch: default OFF on the merged line (fix118), lazily
+//	read from the POBOX_TYPO_MODEL environment variable
+//	("1" = on); pobox_set_typo_model() overrides it (the
+//	Android side drives it from the settings switch, whose
+//	default is also off).  When off, no tier is recorded
+//	or consulted and behaviour is byte-identical to the
+//	pre-v0 engine.
+//
+/////////////////////////////////////////////////////////////////
+
+static int typo_flag = -1;
+
+static int
+typo_on(void)
+{
+	if(typo_flag < 0){
+		const char *e = getenv("POBOX_TYPO_MODEL");
+		typo_flag = (e != NULL && strcmp(e,"1") == 0) ? 1 : 0;
+	}
+	return typo_flag;
+}
+
+void
+pobox_set_typo_model(POBOX_INT on)
+{
+	typo_flag = (on ? 1 : 0);
+}
+
+/////////////////////////////////////////////////////////////////
+//
+//	Typo model, research edition: seed v2, a
+//	MEASURED seed (design:
+//	docs/typo-model-v2.md).
+//
+//	v0's seed was hand-written: any vowel pair or
+//	QWERTY-adjacent pair counted as a plausible slip,
+//	symmetrically.  The seed is now the measured table
+//	in typo_seed.h, generated by tools/gen_typo_seed.py
+//	from the Aalto Typing37K confusion matrix (26,113
+//	strict 1-for-1 substitutions): an ordered pair is
+//	STRONG at a measured count >= 200, WEAK at >= 50,
+//	for any vowel pair, or for a QWERTY-adjacent pair
+//	measured at least once - and not plausible
+//	otherwise.  Direction is kept (the data is
+//	asymmetric: i is an attractor, u<->o is 5-7x weaker
+//	than the paths through i), the measured holes of
+//	the old table (s<->c, g<->d) are in, and the one
+//	dead pair of the old seed, j->m (measured zero), is
+//	out.  The old adjacency table survives only inside
+//	the generator, as one inclusion rule.
+//
+//	Tier numbering inside the approximate/fallback
+//	group (the candpen values; v1's learned tier stays
+//	on top, the research edition's transposition tier
+//	sits between the weak seed substitutions and the
+//	implausible rest):
+//
+//	  0  learned-promoted (v1)
+//	  1  strong seed-plausible; also prefix reach,
+//	     non-rescue candidates of the group and
+//	     non-ASCII queries (all as in v1)
+//	  2  weak seed-plausible
+//	  3  syllable-transposition rescue
+//	  4  other rescues
+//
+/////////////////////////////////////////////////////////////////
+
+#define TYPO_TIER_LEARNED	0
+#define TYPO_TIER_STRONG	1
+#define TYPO_TIER_WEAK		2
+#define TYPO_TIER_TRANSPO	3
+#define TYPO_TIER_OTHER		4
+
+#include "typo_seed.h"
+
+/* Measured grade of the ordered pair (typed -> intended):
+ * 2 strong, 1 weak, 0 not plausible.  Letters only; the
+ * digit rule in typo_tier is v0's, kept because the
+ * measured matrix covers letters only. */
+static int
+typo_pair_grade(int typed, int intended)
+{
+	if(typed < 'a' || typed > 'z' ||
+	   intended < 'a' || intended > 'z')
+		return 0;
+	return typo_seed_grade[typed - 'a'][intended - 'a'] - '0';
+}
+
+/* Substitution tier of an approximate-scan candidate (a
+ * TYPO_TIER_* value).  query is the (canonical) typed
+ * pattern, pat the entry's own pattern.  Non-ASCII
+ * queries (kanji/kana patterns, matched on the word side)
+ * are exempt: the confusion table is a romaji concept. */
+static int
+typo_tier(const UCHAR *query, const UCHAR *pat)
+{
+	int i, qlen, plen;
+	const UCHAR *p;
+	for(p=query;*p;p++) if(*p & 0x80) return TYPO_TIER_STRONG;
+	qlen = strlen((const char*)query);
+	plen = strlen((const char*)pat);
+	/* The entry pattern extends the query: the mismatch the
+	 * automaton spent is not a substituted typed character
+	 * (prefix reach) - plausible by construction, graded
+	 * with the strong tier as in v1. */
+	if(plen >= qlen && strncmp((const char*)pat,(const char*)query,qlen) == 0)
+		return TYPO_TIER_STRONG;
+	for(i=0;i<qlen && i<plen;i++){
+		if(query[i] != pat[i]) break;
+	}
+	if(i >= qlen || i >= plen) return TYPO_TIER_OTHER;	/* length slip */
+	/* A single substitution at i, with the rest of the
+	 * query a prefix of the rest of the pattern? */
+	if(strncmp((const char*)pat + i + 1,(const char*)query + i + 1,
+		   qlen - i - 1) != 0)
+		return TYPO_TIER_OTHER;
+	if(query[i] >= '0' && query[i] <= '9' &&
+	   pat[i] >= '0' && pat[i] <= '9'){
+		/* Digit row: horizontal neighbours only (v0's
+		 * rule; no measured digit data exists). */
+		return (pat[i] == query[i] - 1 || pat[i] == query[i] + 1)
+			? TYPO_TIER_STRONG : TYPO_TIER_OTHER;
+	}
+	switch(typo_pair_grade(query[i],pat[i])){
+	case 2: return TYPO_TIER_STRONG;
+	case 1: return TYPO_TIER_WEAK;
+	}
+	return TYPO_TIER_OTHER;
+}
+
+/* Stable-sort the approximate segment [exact_end, ncands) by
+ * tier, keeping scan order inside a tier.  Used on the
+ * no-ranking path of search_impl; the ranking path applies
+ * the same tier as the primary key of its group-2 sort (see
+ * rank_candidates). */
+static void
+typo_reorder_tail(PoBoxSearchContext *ctx, int exact_end)
+{
+	int i, k;
+	for(i=exact_end+1;i<ctx->ncands;i++){
+		UCHAR *w = ctx->cands[i], *p = ctx->candspat[i];
+		int pen = ctx->candpen[i];
+		for(k=i-1;k>=exact_end;k--){
+			if(ctx->candpen[k] <= pen) break;
+			ctx->cands[k+1] = ctx->cands[k];
+			ctx->candspat[k+1] = ctx->candspat[k];
+			ctx->candpen[k+1] = ctx->candpen[k];
+		}
+		ctx->cands[k+1] = w;
+		ctx->candspat[k+1] = p;
+		ctx->candpen[k+1] = pen;
+	}
+}
+
+/////////////////////////////////////////////////////////////////
+//
+//	Personal typo model v1: the LEARNED table
+//	(BRANCH-ONLY; design: docs/typo-model-v1.md, Amazon
+//	Quick consult 2026-12-03 with Anko's binding edits).
+//
+//	v0's confusion table is a fixed prior: it knows which
+//	substitutions people in general make.  v1 learns
+//	which substitutions THIS user makes.  The evidence is
+//	a selection: when the user picks a candidate that
+//	the approximate pass rescued and that was NOT already
+//	leading its group (a selection of the group leader -
+//	or of a pinned, learning-dictionary-promoted
+//	candidate - says nothing: it was already on top),
+//	the single substituted character pair (typed ->
+//	intended) is extracted here in the engine, which
+//	holds the true canonical query pattern and the
+//	candidate's own pattern, and one event is recorded
+//	for the pair.
+//
+//	Representation: position/context-independent ordered
+//	char pairs, saturating count (cap 31), a count of
+//	distinct epochs (an epoch is one IME input session,
+//	bumped by the service through pobox_typo_epoch_bump),
+//	and the last epoch seen.  A pair is PROMOTED when
+//	count >= 3 across >= 2 distinct epochs; a promoted
+//	pair's rescues form a learned tier ABOVE the v0 seed
+//	tiers inside the approximate group (candpen 0;
+//	seed-plausible becomes 1, other 2 - the renumbering
+//	partitions identically to v0 while the table is
+//	empty, so an empty table is byte-identical to v0).
+//
+//	Forgetting: lazy idle decay - on an event for a
+//	pair, if more than 300 epochs passed since its last
+//	event, its count is halved before the new event is
+//	applied.  Deliberately NOT implemented in v1
+//	(documented deviations from the consult): the undo
+//	pending buffer (the threshold + multi-epoch gate is
+//	the noise control instead) and active negative
+//	evidence for shown-but-not-chosen pairs (idle decay
+//	covers drift without suppressing real habits).
+//
+//	Persistence: a separate fixed-width file next to
+//	the learning dictionary ("<learndic>.typo"; the
+//	learning dictionary's own format is untouched),
+//	magic/version tagged "PTL1"; a tag or size mismatch
+//	discards the file's contents.  Hard cap 128 entries;
+//	a new pair at the cap evicts the lowest-count, then
+//	oldest, entry.  On-device only, like the learning
+//	dictionary.  The host harness overrides the path
+//	with POBOX_TYPO_TABLE and injects epochs with
+//	POBOX_TYPO_EPOCH / pobox_typo_set_epoch().
+//
+//	Switch: the learned tier and the recording both
+//	require the typo model itself (pobox_set_typo_model)
+//	and this stage's own flag, default ON, lazily read
+//	from POBOX_TYPO_LEARN ("0" = off);
+//	pobox_set_typo_learn() overrides it.  With either
+//	off, no event is recorded, no tier is consulted and
+//	behaviour is v0 (or pre-v0) exactly.
+//
+/////////////////////////////////////////////////////////////////
+
+#define TYPOLEARN_MAX 128
+#define TYPOLEARN_COUNT_CAP 31
+#define TYPOLEARN_PROMOTE_COUNT 3
+#define TYPOLEARN_PROMOTE_EPOCHS 2
+#define TYPOLEARN_DECAY_WINDOW 300
+
+typedef struct {
+	unsigned char typed;
+	unsigned char intended;
+	unsigned char count;		/* saturating, cap 31 */
+	unsigned char epochs_seen;	/* distinct epochs, cap 255 */
+	unsigned int last_epoch;
+} TypoLearnEntry;
+
+static TypoLearnEntry typolearn_table[TYPOLEARN_MAX];
+static int typolearn_n = 0;
+static int typolearn_loaded = 0;
+
+static int typolearn_flag = -1;
+
+static int
+typolearn_on(void)
+{
+	if(typolearn_flag < 0){
+		const char *e = getenv("POBOX_TYPO_LEARN");
+		typolearn_flag = (e != NULL && strcmp(e,"0") == 0) ? 0 : 1;
+	}
+	return typolearn_flag;
+}
+
+void
+pobox_set_typo_learn(POBOX_INT on)
+{
+	typolearn_flag = (on ? 1 : 0);
+}
+
+/* ---- epoch (IME input-session counter) ---- */
+
+static int typolearn_epoch = -1;
+
+static unsigned int
+typolearn_epoch_now(void)
+{
+	if(typolearn_epoch < 0){
+		const char *e = getenv("POBOX_TYPO_EPOCH");
+		typolearn_epoch = e ? atoi(e) : 0;
+		if(typolearn_epoch < 0) typolearn_epoch = 0;
+	}
+	return (unsigned int)typolearn_epoch;
+}
+
+void
+pobox_typo_epoch_bump(void)
+{
+	typolearn_epoch_now();
+	typolearn_epoch++;
+}
+
+/* Host harness: set the epoch directly (fake sessions). */
+void
+pobox_typo_set_epoch(int epoch)
+{
+	typolearn_epoch = epoch < 0 ? 0 : epoch;
+}
+
+/* ---- persistence ---- */
+
+static char typolearn_pathbuf[1024];
+
+static const char *
+typolearn_path(void)
+{
+	const char *e;
+	if(typolearn_pathbuf[0]) return typolearn_pathbuf;
+	e = getenv("POBOX_TYPO_TABLE");
+	if(e != NULL && *e){
+		strncpy(typolearn_pathbuf,e,sizeof(typolearn_pathbuf) - 1);
+		typolearn_pathbuf[sizeof(typolearn_pathbuf) - 1] = '\0';
+		return typolearn_pathbuf;
+	}
+	if(ndictionaries > 0 && dictionaries[0].poboxdict &&
+	   dictionaries[0].poboxdict->name){
+		snprintf(typolearn_pathbuf,sizeof(typolearn_pathbuf),
+			 "%s.typo",dictionaries[0].poboxdict->name);
+		return typolearn_pathbuf;
+	}
+	return NULL;	/* no writable dictionary: memory only */
+}
+
+static void
+tl_put_u32le(unsigned char *p, unsigned int v)
+{
+	p[0] = (unsigned char)(v & 0xff);
+	p[1] = (unsigned char)((v >> 8) & 0xff);
+	p[2] = (unsigned char)((v >> 16) & 0xff);
+	p[3] = (unsigned char)((v >> 24) & 0xff);
+}
+
+static unsigned int
+tl_get_u32le(const unsigned char *p)
+{
+	return (unsigned int)p[0] | ((unsigned int)p[1] << 8) |
+		((unsigned int)p[2] << 16) | ((unsigned int)p[3] << 24);
+}
+
+/* File layout: "PTL1" + u32le entry count, then per
+ * entry 8 bytes: typed, intended, count, epochs_seen,
+ * u32le last_epoch.  Any inconsistency (magic, count
+ * over the cap, file size) discards the whole table:
+ * the file is a cache of habits, never worth crashing
+ * or misreading over. */
+static void
+typolearn_load(void)
+{
+	const char *path;
+	FILE *f;
+	unsigned char buf[8 + 8 * TYPOLEARN_MAX];
+	long sz;
+	unsigned int n, i;
+	if(typolearn_loaded) return;
+	typolearn_loaded = 1;
+	typolearn_n = 0;
+	if(!typolearn_on()) return;
+	path = typolearn_path();
+	if(path == NULL) return;
+	f = fopen(path,"rb");
+	if(f == NULL) return;
+	fseek(f,0,SEEK_END);
+	sz = ftell(f);
+	fseek(f,0,SEEK_SET);
+	if(sz < 8 || sz > (long)sizeof(buf) ||
+	   fread(buf,1,(size_t)sz,f) != (size_t)sz){
+		fclose(f);
+		return;
+	}
+	fclose(f);
+	if(memcmp(buf,"PTL1",4) != 0) return;
+	n = tl_get_u32le(buf + 4);
+	if(n > TYPOLEARN_MAX || sz != (long)(8 + 8 * n)) return;
+	for(i=0;i<n;i++){
+		const unsigned char *r = buf + 8 + 8 * i;
+		TypoLearnEntry *e = &typolearn_table[typolearn_n];
+		e->typed = r[0];
+		e->intended = r[1];
+		e->count = r[2] > TYPOLEARN_COUNT_CAP
+			? TYPOLEARN_COUNT_CAP : r[2];
+		e->epochs_seen = r[3];
+		e->last_epoch = tl_get_u32le(r + 4);
+		if(e->typed == e->intended || e->count == 0) continue;
+		typolearn_n++;
+	}
+}
+
+static void
+typolearn_save(void)
+{
+	const char *path;
+	char tmpath[sizeof(typolearn_pathbuf) + 8];
+	unsigned char buf[8 + 8 * TYPOLEARN_MAX];
+	FILE *f;
+	int i;
+	path = typolearn_path();
+	if(path == NULL) return;
+	memcpy(buf,"PTL1",4);
+	tl_put_u32le(buf + 4,(unsigned int)typolearn_n);
+	for(i=0;i<typolearn_n;i++){
+		unsigned char *r = buf + 8 + 8 * i;
+		r[0] = typolearn_table[i].typed;
+		r[1] = typolearn_table[i].intended;
+		r[2] = typolearn_table[i].count;
+		r[3] = typolearn_table[i].epochs_seen;
+		tl_put_u32le(r + 4,typolearn_table[i].last_epoch);
+	}
+	snprintf(tmpath,sizeof(tmpath),"%s.tmp",path);
+	f = fopen(tmpath,"wb");
+	if(f == NULL) return;
+	fwrite(buf,1,8 + 8 * (size_t)typolearn_n,f);
+	fclose(f);
+	rename(tmpath,path);
+}
+
+/* ---- table core ---- */
+
+static TypoLearnEntry *
+typolearn_find(int typed, int intended)
+{
+	int i;
+	for(i=0;i<typolearn_n;i++){
+		if(typolearn_table[i].typed == typed &&
+		   typolearn_table[i].intended == intended)
+			return &typolearn_table[i];
+	}
+	return NULL;
+}
+
+static int
+typolearn_promoted(int typed, int intended)
+{
+	TypoLearnEntry *e;
+	if(typolearn_n == 0) return 0;
+	e = typolearn_find(typed,intended);
+	return e != NULL && e->count >= TYPOLEARN_PROMOTE_COUNT &&
+		e->epochs_seen >= TYPOLEARN_PROMOTE_EPOCHS;
+}
+
+/* Evict the lowest-count entry; ties go to the oldest
+ * (smallest last_epoch, then earliest in the table,
+ * which is insertion order for the survivors). */
+static void
+typolearn_evict(void)
+{
+	int i, victim = 0;
+	for(i=1;i<typolearn_n;i++){
+		TypoLearnEntry *a = &typolearn_table[i];
+		TypoLearnEntry *b = &typolearn_table[victim];
+		if(a->count < b->count ||
+		   (a->count == b->count && a->last_epoch < b->last_epoch))
+			victim = i;
+	}
+	for(i=victim + 1;i<typolearn_n;i++)
+		typolearn_table[i - 1] = typolearn_table[i];
+	typolearn_n--;
+}
+
+/* Record one event for the pair (typed -> intended) in
+ * the current epoch.  This is the recording entry point:
+ * the selection hook extracts the pair and calls it,
+ * and the host harness calls it directly to exercise
+ * the table mechanics. */
+void
+pobox_typo_learn_note(int typed, int intended)
+{
+	TypoLearnEntry *e;
+	unsigned int now;
+	if(!typolearn_on()) return;
+	if(typed == intended) return;
+	if(typed < 1 || intended < 1 || typed > 255 || intended > 255)
+		return;
+	typolearn_load();
+	now = typolearn_epoch_now();
+	e = typolearn_find(typed,intended);
+	if(e == NULL){
+		if(typolearn_n >= TYPOLEARN_MAX) typolearn_evict();
+		e = &typolearn_table[typolearn_n++];
+		e->typed = (unsigned char)typed;
+		e->intended = (unsigned char)intended;
+		e->count = 0;
+		e->epochs_seen = 0;
+		e->last_epoch = now;
+	}
+	/* Lazy idle decay, on touch: halve before applying
+	 * the new event.  (Epoch numbers restart with the
+	 * process, so a stored last_epoch ahead of now is
+	 * possible after a restart; that reads as "no time
+	 * passed", never as a huge gap.) */
+	if(e->count > 0 && now > e->last_epoch &&
+	   now - e->last_epoch > TYPOLEARN_DECAY_WINDOW)
+		e->count /= 2;
+	if(e->epochs_seen == 0 || now != e->last_epoch){
+		if(e->epochs_seen < 255) e->epochs_seen++;
+	}
+	e->last_epoch = now;
+	if(e->count < TYPOLEARN_COUNT_CAP) e->count++;
+	typolearn_save();
+}
+
+/* Inspection for the host harness / settings: 1 when
+ * the pair is in the table, with its count and distinct
+ * epoch count. */
+int
+pobox_typo_learn_lookup(int typed, int intended, int *count, int *epochs)
+{
+	TypoLearnEntry *e;
+	if(!typolearn_on()) return 0;
+	typolearn_load();
+	e = typolearn_find(typed,intended);
+	if(e == NULL) return 0;
+	if(count) *count = e->count;
+	if(epochs) *epochs = e->epochs_seen;
+	return 1;
+}
+
+/* User-facing reset ("タイポ学習をリセット"): forget
+ * every learned pair and delete the table file. */
+void
+pobox_typo_learn_reset(void)
+{
+	const char *path;
+	typolearn_loaded = 1;
+	typolearn_n = 0;
+	path = typolearn_path();
+	if(path != NULL) unlink(path);
+}
+
+/* Extract the single substitution between the query and
+ * a candidate pattern, following typo_tier's
+ * classification.  Returns 1 and sets *typed / *intended
+ * when the pattern differs from the query by exactly
+ * one substituted character (the rest of the query a
+ * prefix of the rest of the pattern); 0 for prefix
+ * reach, indels, multi-difference patterns and
+ * non-ASCII queries. */
+static int
+typo_pair_extract(const UCHAR *query, const UCHAR *pat,
+		  int *typed, int *intended)
+{
+	int i, qlen, plen;
+	const UCHAR *p;
+	for(p=query;*p;p++) if(*p & 0x80) return 0;
+	qlen = strlen((const char*)query);
+	plen = strlen((const char*)pat);
+	if(plen >= qlen &&
+	   strncmp((const char*)pat,(const char*)query,qlen) == 0)
+		return 0;
+	for(i=0;i<qlen && i<plen;i++){
+		if(query[i] != pat[i]) break;
+	}
+	if(i >= qlen || i >= plen) return 0;
+	if(strncmp((const char*)pat + i + 1,(const char*)query + i + 1,
+		   qlen - i - 1) != 0)
+		return 0;
+	*typed = query[i];
+	*intended = pat[i];
+	return 1;
+}
+
+/* The v1 tier of an approximate-scan candidate:
+ * TYPO_TIER_LEARNED for a rescue whose pair the learned
+ * table promotes, else typo_tier's seed-v2 grade.
+ * Callers give non-rescue candidates the strong tier
+ * directly, so with an empty learned table the partition
+ * - and therefore every ordering - is exactly the seed
+ * model's (v0's, before the research edition). */
+static int
+typo_tier_v1(const UCHAR *query, const UCHAR *pat)
+{
+	int typed, intended;
+	if(typolearn_on() &&
+	   typo_pair_extract(query,pat,&typed,&intended)){
+		typolearn_load();
+		if(typolearn_promoted(typed,intended))
+			return TYPO_TIER_LEARNED;
+	}
+	return typo_tier(query,pat);
+}
+
+/* The selection hook's evidence test (see the section
+ * header): the selected candidate must sit strictly
+ * inside the approximate group - past its leader - of
+ * the final list, and carry a single extractable
+ * substitution.  Pinned candidates (context / learned)
+ * sit ahead of the group in the ranking path, so the
+ * index test excludes them there; in the no-ranking
+ * path the group starts at the exact segment's end,
+ * ahead of which the context segment's candidates sit
+ * as well. */
+static void
+typolearn_note_selection(PoBoxSearchContext *ctx, int selindex)
+{
+	int typed, intended;
+	if(!typolearn_on()) return;
+	if(ctx->approx_start < 0 || selindex <= ctx->approx_start)
+		return;
+	if(ctx->candspat[selindex] == NULL) return;
+	if(!typo_pair_extract((const UCHAR*)ctx->querybuf,
+			      ctx->candspat[selindex],&typed,&intended))
+		return;
+	pobox_typo_learn_note(typed,intended);
+}
+
+/////////////////////////////////////////////////////////////////
+//
+//	Context bias v0 (design:
+//	docs/context-bias-v0.md).
 //
 //	The candidate order used to be context-free: the same
 //	reading produced the same list in a work chat and in a
-//	private chat.  The Kotlin side resolves a genre for
+//	private chat.  The Kotlin side resolves a category for
 //	the current input target (app package, time-band
 //	fallback) and hands the engine a small boost set of
-//	words typical for that genre.  Candidates whose
+//	words typical for that category.  Candidates whose
 //	surface word is in the set are lifted forward inside
-//	their own fix113 ranking group - never across the
-//	pinned block or a group boundary, and never past a
-//	group's leader (see bias_lift_range).  The lift runs
-//	after the MAXCANDS truncation, so it only permutes
-//	the visible list: the candidate set is identical
-//	with the bias on and off, and collection, the scans
-//	and the conversion path are untouched.
+//	their own ranking group - never across the pinned
+//	block, a group boundary, or a typo-tier run, and never
+//	past a group's leader (see bias_lift_range).  The
+//	lift runs after the MAXCANDS truncation, so it only
+//	permutes the visible list: the candidate set is
+//	identical with the bias on and off, and collection,
+//	the scans and the conversion path are untouched.
 //
-//	The exact group and the approximate/fallback group
-//	are lifted separately, each as a single ranking
-//	group.
-//
-//	Switch: default ON, lazily read from the
-//	POBOX_CONTEXT_BIAS environment variable ("0" = off);
+//	Switch: default ON, lazily read
+//	from the POBOX_CONTEXT_BIAS environment variable
+//	("0" = off), mirroring POBOX_RANKING;
 //	pobox_set_context_bias() overrides it.  The boost
 //	set is replaced wholesale by
 //	pobox_set_context_boost(); on the host,
@@ -1385,13 +2023,14 @@ bias_active(void)
  * each class.  The range leader keeps its slot unless it
  * is itself boosted (then it is the first boosted
  * candidate anyway), so bias can never take a group's
- * head from a non-boosted leader.  cands and candspat
- * move together. */
+ * head from a non-boosted leader.  cands, candspat and
+ * candpen move together. */
 static void
 bias_lift_range(PoBoxSearchContext *ctx, int lo, int hi)
 {
 	UCHAR *cands[POBOX_COLLECT_MAX];
 	UCHAR *pats[POBOX_COLLECT_MAX];
+	int pens[POBOX_COLLECT_MAX];
 	int i, out = 0, start;
 	if(hi - lo < 2) return;
 	start = bias_is_boosted((const char*)ctx->cands[lo]) ? lo : lo + 1;
@@ -1399,25 +2038,43 @@ bias_lift_range(PoBoxSearchContext *ctx, int lo, int hi)
 		if(bias_is_boosted((const char*)ctx->cands[i])){
 			cands[out] = ctx->cands[i];
 			pats[out] = ctx->candspat[i];
+			pens[out] = ctx->candpen[i];
 			out++;
 		}
 	for(i=start;i<hi;i++)
 		if(!bias_is_boosted((const char*)ctx->cands[i])){
 			cands[out] = ctx->cands[i];
 			pats[out] = ctx->candspat[i];
+			pens[out] = ctx->candpen[i];
 			out++;
 		}
 	for(i=0;i<out;i++){
 		ctx->cands[start+i] = cands[i];
 		ctx->candspat[start+i] = pats[i];
+		ctx->candpen[start+i] = pens[i];
+	}
+}
+
+/* Lift inside the approximate segment [lo,hi) one
+ * typo-tier run at a time, so the tier order is preserved
+ * exactly. */
+static void
+bias_lift_tiered(PoBoxSearchContext *ctx, int lo, int hi)
+{
+	int s = lo;
+	while(s < hi){
+		int t = s + 1;
+		while(t < hi && ctx->candpen[t] == ctx->candpen[s]) t++;
+		bias_lift_range(ctx,s,t);
+		s = t;
 	}
 }
 
 /* The no-ranking path has no pin partition, but the
  * context segment's candidates (ctxpin) still keep their
  * exact positions: lift only inside maximal runs of
- * unpinned positions, separately in the exact segment
- * and in the whole approximate/fallback segment. */
+ * unpinned positions - in the exact segment directly,
+ * and in the approximate segment inside each tier run. */
 static void
 bias_lift_fallback(PoBoxSearchContext *ctx, const int *pinned, int exact_end)
 {
@@ -1434,11 +2091,17 @@ bias_lift_fallback(PoBoxSearchContext *ctx, const int *pinned, int exact_end)
 	}
 	s = ee;
 	while(s < n){
-		int t;
-		if(pinned[s]){ s++; continue; }
-		t = s + 1;
-		while(t < n && !pinned[t]) t++;
-		bias_lift_range(ctx,s,t);
+		int t = s + 1, u;
+		while(t < n && ctx->candpen[t] == ctx->candpen[s]) t++;
+		u = s;
+		while(u < t){
+			int v;
+			if(pinned[u]){ u++; continue; }
+			v = u + 1;
+			while(v < t && !pinned[v]) v++;
+			bias_lift_range(ctx,u,v);
+			u = v;
+		}
 		s = t;
 	}
 }
@@ -1472,6 +2135,21 @@ addcand_ctx(PoBoxSearchContext *ctx, DicEntry *de)
 	if(ctx->ncands >= POBOX_COLLECT_MAX) return -1;	/* the original wrote past the array here */
 	ctx->cands[ctx->ncands] = strdup(de->word);
 	ctx->candspat[ctx->ncands] = strdup(de->pat);
+	/* Typo model: candidates collected while the mismatch-1
+	 * segment runs carry their substitution tier (the
+	 * TYPO_TIER_* numbering of the typo section);
+	 * candidates collected while the transposition
+	 * variant pass runs carry the transposition tier;
+	 * everything else takes the strong tier when the
+	 * model is on - it is not a rescue - and 0 when the
+	 * model is off, when the tier is never consulted. */
+	if(typo_on() && ctx->collect_transpo)
+		ctx->candpen[ctx->ncands] = TYPO_TIER_TRANSPO;
+	else if(typo_on() && ctx->collect_approx && ctx->querypat)
+		ctx->candpen[ctx->ncands] =
+			typo_tier_v1(ctx->querypat,(const UCHAR*)de->pat);
+	else
+		ctx->candpen[ctx->ncands] = typo_on() ? TYPO_TIER_STRONG : 0;
 	ctx->ncands++;
 	return (ctx->ncands >= POBOX_COLLECT_MAX ? -1 : 0);
 }
@@ -1999,6 +2677,302 @@ okurigana_add(PoBoxSearchContext *ctx, Dict *dict, int idx, UCHAR *pat, UCHAR *k
 	addcand_ctx(ctx,&de);
 }
 
+/////////////////////////////////////////////////////////////////
+//
+//	Typo model, research edition: syllable-
+//	transposition fallback (design:
+//	docs/typo-model-v2.md).
+//
+//	Baba & Suzuki (ACL 2012, keystroke-logged Japanese
+//	and English spelling correction) found that the
+//	dominant romaji error class is not the single-
+//	character substitution the mismatch-1 pass rescues
+//	but the transposition of whole syllables (kotoro
+//	for tokoro): typists handle CV kana as a unit, so
+//	whole morae swap.  When the normal search comes up
+//	nearly empty, this pass splits the query into
+//	morae, swaps each adjacent pair in turn and
+//	searches each variant exactly; the rescued
+//	candidates join the approximate/fallback group at
+//	the transposition tier, below the seed
+//	substitutions and above the implausible rest.
+//
+//	The splitter mirrors norm_roma_to_kana's consumption
+//	exactly (the same rktable, longest match, the same
+//	hand-written n rules and doubled-consonant sokuon),
+//	so the boundaries are the morae the engine itself
+//	reads.  Any position that fails to parse aborts the
+//	pass: an ambiguous split yields no variants rather
+//	than wrong ones.  Small-kana x/l forms and long
+//	vowels need no special cases here: the table gives
+//	x/l morae their own entries, and a long vowel is
+//	simply a vowel mora following another mora (kou =
+//	ko + u), which is also how the parser reads it.
+//
+//	Switch: default ON (with the typo model itself),
+//	lazily read from the POBOX_TYPO_TRANSPO environment
+//	variable ("0" = off); pobox_set_typo_transpo()
+//	overrides it.
+//
+//	v2.1 (the kotoro extension; design:
+//	docs/typo-model-v2.md): the pass fires under TWO
+//	triggers, decided by the caller in search_impl:
+//	(a) the normal search collected fewer than
+//	TYPO_TRANSPO_TRIGGER candidates (the v2 long-tail
+//	rescue), or (b) the approximate/fallback group
+//	alone collected >= MAXCANDS candidates - it
+//	saturated the visible window, so without the pass
+//	a transposition target never even enters the
+//	pool (kotoro: 71 collected, 67 of them implausible
+//	substitutions, ところ nowhere).  Under (b) the
+//	rescues take the window slots of the implausible
+//	tail: the finalization sorts the group by tier
+//	before truncating to MAXCANDS, so tier-3 rescues
+//	sit ahead of every tier-4 entry they displace.
+//	When the collection pool itself is full
+//	(POBOX_COLLECT_MAX), the scan loops stop at the
+//	cap and cannot collect the rescues at all; the
+//	pass then collects into a scratch context and
+//	merges, evicting exactly one implausible-tail
+//	candidate per NEW rescue (transpo_evict_one), so
+//	a saturated search whose variants rescue nothing
+//	stays byte-identical.  When neither trigger
+//	holds, the pass is a no-op and the common path
+//	costs two integer comparisons.
+//
+/////////////////////////////////////////////////////////////////
+
+/* Trigger (a): run the variant pass when the normal
+ * search collected fewer than this many candidates.
+ * Trigger (b) needs no constant: the approximate group
+ * saturated the window when it alone collected
+ * MAXCANDS or more (see search_impl). */
+#define TYPO_TRANSPO_TRIGGER	10
+/* At most this many swapped variants per search. */
+#define TYPO_TRANSPO_MAXVAR	8
+/* At most this many morae in a splittable query. */
+#define TYPO_TRANSPO_MAXMORA	32
+/* Entries in rktable (romakana_he.c); mirrors NORM_RKN
+ * in the normalization section below. */
+#define TYPO_RKN		238
+
+static int transpo_flag = -1;
+
+static int
+transpo_on(void)
+{
+	if(transpo_flag < 0){
+		const char *e = getenv("POBOX_TYPO_TRANSPO");
+		transpo_flag = (e != NULL && strcmp(e,"0") == 0) ? 0 : 1;
+	}
+	return transpo_flag;
+}
+
+void
+pobox_set_typo_transpo(POBOX_INT on)
+{
+	transpo_flag = (on ? 1 : 0);
+}
+
+static int
+transpo_is_vowel(int c)
+{
+	return c == 'a' || c == 'i' || c == 'u' || c == 'e' || c == 'o';
+}
+
+/* Split in[0..inlen) into morae, recording each mora's
+ * start offset in bounds[] (bounds[n] = inlen on
+ * success).  Returns the mora count, or -1 when any
+ * position fails to parse.  Only the consumed lengths
+ * matter; the consumption rules mirror
+ * norm_roma_to_kana's, including its n rules:
+ *   "n'"        -> one mora (n), both bytes
+ *   "nn" + vowel/y -> one mora (n), ONE byte; the
+ *                  second n starts a na-row mora
+ *   "nn" other  -> one mora (n), both bytes
+ *   "n" at end or before a consonant -> one mora
+ *   "n" + vowel/y -> table (na/ni/nya/...)
+ *   otherwise the longest rktable match, else a doubled
+ *   consonant is one sokuon mora (one byte). */
+static int
+typo_split_morae(const UCHAR *in, int inlen, int *bounds, int maxmorae)
+{
+	int i = 0, n = 0;
+	while(i < inlen){
+		int c = in[i], c1 = (i + 1 < inlen ? in[i+1] : 0);
+		int adv = 0;
+		if(n >= maxmorae) return -1;
+		bounds[n] = i;
+		if(c == 'n'){
+			if(c1 == '\'')
+				adv = 2;
+			else if(c1 == 'n'){
+				int c2 = (i + 2 < inlen ? in[i+2] : 0);
+				adv = (transpo_is_vowel(c2) || c2 == 'y') ? 1 : 2;
+			}
+			else if(c1 == 0 ||
+				(!transpo_is_vowel(c1) && c1 != 'y'))
+				adv = 1;
+			/* else: na-row, the table below decides */
+		}
+		if(adv == 0){
+			int k, bestlen = 0;
+			for(k=0;k<TYPO_RKN;k++){
+				int L;
+				if(rktable[k].roma[0] != c) continue;
+				L = strlen((char*)rktable[k].roma);
+				if(L > bestlen && L <= inlen - i &&
+				   memcmp((char*)in + i,(char*)rktable[k].roma,L) == 0)
+					bestlen = L;
+			}
+			if(bestlen > 0) adv = bestlen;
+		}
+		if(adv == 0 && c1 == c &&
+		   strchr("bcdfghjklmpqrstvwxyz",c) != NULL)
+			adv = 1;	/* doubled consonant: sokuon */
+		if(adv == 0) return -1;
+		i += adv;
+		bounds[++n] = i;
+	}
+	return n;
+}
+
+/* Evict one candidate to free a pool slot for a
+ * transposition rescue: the victim is the LAST
+ * implausible-tier (TYPO_TIER_OTHER) candidate of the
+ * approximate segment.  The segment leader (index
+ * exact_end itself), the whole exact segment before
+ * it, and learning-dictionary candidates (rank-pinned
+ * at finalization, see rank_is_learned) are never
+ * victims; rescues carry the transposition tier, so
+ * they are never victims either.  Called only from
+ * the merge below, exactly once per NEW rescue that
+ * needs a slot, so a pass that rescues nothing frees
+ * nothing.  Returns 1 when a slot was freed. */
+static int
+transpo_evict_one(PoBoxSearchContext *ctx, int exact_end)
+{
+	int i, v = -1;
+	for(i=ctx->ncands-1;i>exact_end;i--){
+		if(ctx->candpen[i] != TYPO_TIER_OTHER) continue;
+		if(rank_is_learned(ctx,i)) continue;
+		v = i;
+		break;
+	}
+	if(v < 0) return 0;
+#ifndef USEGC
+	free(ctx->cands[v]);
+	free(ctx->candspat[v]);
+#endif
+	for(i=v+1;i<ctx->ncands;i++){
+		ctx->cands[i-1] = ctx->cands[i];
+		ctx->candspat[i-1] = ctx->candspat[i];
+		ctx->candpen[i-1] = ctx->candpen[i];
+	}
+	ctx->ncands--;
+	ctx->cands[ctx->ncands] = NULL;
+	ctx->candspat[ctx->ncands] = NULL;
+	return 1;
+}
+
+/* The variant scans: for each adjacent mora pair,
+ * build the swapped pattern and run an exact word scan
+ * over every standard dictionary into dst (the search
+ * context itself, or a scratch context when the pool
+ * is full).  Candidates join dst at the transposition
+ * tier (addcand_ctx reads collect_transpo); words
+ * already collected keep their original tier, as
+ * addcand_ctx dedups by word.  Word segment only: no
+ * context segment, no spaced retry - the pass is a
+ * bounded fallback, not a second search. */
+static void
+transpo_scan_variants(PoBoxSearchContext *dst, UCHAR *pat,
+	const int *bounds, int nmora, int exact)
+{
+	int nvar = 0, plen, dicno, s;
+	UCHAR variant[128];
+	UCHAR searchpat[192];
+
+	plen = strlen((const char*)pat);
+	dst->collect_transpo = 1;
+	for(s=0;s+1<nmora && nvar < TYPO_TRANSPO_MAXVAR &&
+	    dst->ncands < POBOX_COLLECT_MAX;s++){
+		int a = bounds[s], b = bounds[s+1], e = bounds[s+2];
+		/* variant = pat[0..a) + mora s+1 + mora s
+		 * + pat[e..plen) */
+		memcpy(variant,pat,a);
+		memcpy(variant + a,pat + b,e - b);
+		memcpy(variant + a + (e - b),pat + a,b - a);
+		memcpy(variant + a + (e - b) + (b - a),pat + e,plen - e);
+		variant[plen] = '\0';
+		if(strcmp((const char*)variant,(const char*)pat) == 0)
+			continue;	/* identical morae */
+		nvar++;
+		sprintf((char*)searchpat,"%s%s",
+			variant,exact ? "" : " ");
+		for(dicno=0;dicno<ndictionaries &&
+		    dst->ncands < POBOX_COLLECT_MAX;dicno++){
+			Dict *dict = &(dictionaries[dicno]);
+			if(dict->poboxdict->type != POBOXDICT_STANDARD)
+				continue;
+			scan_segment(dst,dict,searchpat,0,SEG_WORD,0);
+		}
+	}
+	dst->collect_transpo = 0;
+}
+
+/* The variant pass itself.  Normally the variants
+ * collect straight into the search context.  When the
+ * collection pool is already full (POBOX_COLLECT_MAX -
+ * the saturation case of a very productive approximate
+ * scan), the scan loops stop at the cap before any
+ * rescue can be added, so the variants collect into a
+ * scratch context and merge: each NEW rescue takes
+ * the slot of one evicted implausible-tail candidate
+ * (transpo_evict_one); a word already collected keeps
+ * its tier and costs no slot. */
+static void
+transpo_segment(PoBoxSearchContext *ctx, UCHAR *pat, int exact_end)
+{
+	int bounds[TYPO_TRANSPO_MAXMORA + 1];
+	int nmora, plen;
+
+	if(!typo_on() || !transpo_on()) return;
+	plen = strlen((const char*)pat);
+	if(plen <= 0 || plen >= 128) return;
+	nmora = typo_split_morae(pat,plen,bounds,TYPO_TRANSPO_MAXMORA);
+	if(nmora < 2) return;
+	if(ctx->ncands >= POBOX_COLLECT_MAX){
+		PoBoxSearchContext *scratch = pobox_searchctx_new();
+		int i;
+		if(scratch == NULL) return;
+		transpo_scan_variants(scratch,pat,bounds,nmora,
+			ctx->exact);
+		ctx->collect_transpo = 1;
+		for(i=0;i<scratch->ncands;i++){
+			DicEntry de;
+			int j;
+			for(j=0;j<ctx->ncands;j++)
+				if(strcmp(ctx->cands[j],
+				    scratch->cands[i]) == 0)
+					break;
+			if(j < ctx->ncands)
+				continue;	/* already collected */
+			if(ctx->ncands >= POBOX_COLLECT_MAX &&
+			   !transpo_evict_one(ctx,exact_end))
+				continue;	/* no room, no victim */
+			de.pat = scratch->candspat[i];
+			de.word = scratch->cands[i];
+			de.context = NULL;
+			addcand_ctx(ctx,&de);
+		}
+		ctx->collect_transpo = 0;
+		pobox_searchctx_free(scratch);
+		return;
+	}
+	transpo_scan_variants(ctx,pat,bounds,nmora,ctx->exact);
+}
+
 // The okurigana scan segment (no asearch; see search_impl).
 static void
 okurigana_segment(PoBoxSearchContext *ctx, Dict *dict, UCHAR *pat,
@@ -2051,8 +3025,16 @@ search_impl(PoBoxSearchContext *ctx, UCHAR *pat)
 	}
 #endif
 	ctx->ncands = 0;
+	ctx->querypat = pat;
+	/* Typo model v1: the selection hook's private copy
+	 * of the query (see the context struct) and its
+	 * group boundary, reset until finalization sets it. */
+	strcpy(ctx->querybuf,(const char*)pat);
+	ctx->approx_start = -1;
+	ctx->collect_approx = 0;
+	ctx->collect_transpo = 0;
 
-	/* 9080X step 8: indices of candidates the context
+	/* pblex ranking: indices of candidates the context
 	 * (tsunagari) segment adds; rank_candidates pins them. */
 	{
 		int k;
@@ -2136,7 +3118,7 @@ search_impl(PoBoxSearchContext *ctx, UCHAR *pat)
 #endif
 	}
 
-	/* 9080X step 8: everything collected up to here came
+	/* pblex ranking: everything collected up to here came
 	 * from the exact (mismatch-0) segments; the approximate
 	 * segment, the okurigana segment and the kana fallback
 	 * below form the second ranking group. */
@@ -2154,9 +3136,11 @@ search_impl(PoBoxSearchContext *ctx, UCHAR *pat)
 			 * hits then suppress the okurigana search). */
 			sprintf(searchpat,"%s%s",pat,ctx->exact ? "" : " ");
 			if(approx_pass_enabled){
+				ctx->collect_approx = 1;
 				for(m=1;ctx->ncands< POBOX_COLLECT_MAX && m< 2;m++){
 					scan_segment(ctx,dict,searchpat,m,SEG_WORD,kanjipat);
 				}
+				ctx->collect_approx = 0;
 			}
 			// If no candidate was found, change the pattern and retry
 			if(ctx->ncands == 0 && !kanjipat){
@@ -2173,6 +3157,23 @@ search_impl(PoBoxSearchContext *ctx, UCHAR *pat)
 			}
 		}
 	}
+
+	/* Typo model, research edition: the syllable-
+	 * transposition fallback.  Try the adjacent-mora
+	 * swaps of the query itself before falling back to
+	 * its kana forms, under either of two triggers: the
+	 * normal search (exact + approximate + the retries
+	 * above) came up nearly empty, or its approximate/
+	 * fallback group alone saturated the candidate
+	 * window (collected >= MAXCANDS in that group), in
+	 * which case the rescues displace the group's
+	 * implausible tail at finalization (see the typo
+	 * section).  The pass checks its own switches; when
+	 * neither trigger holds, a healthy result list
+	 * costs two comparisons. */
+	if(!kanjipat && (ctx->ncands < TYPO_TRANSPO_TRIGGER ||
+	    ctx->ncands - exact_end >= MAXCANDS))
+		transpo_segment(ctx,pat,exact_end);
 
 	/* Deliberately still MAXCANDS, not the collect cap: the
 	 * kana fallback trio is only offered when the result list
@@ -2192,7 +3193,7 @@ search_impl(PoBoxSearchContext *ctx, UCHAR *pat)
 		addcand_ctx(ctx,&de);
 	}
 
-	/* 9080X step 8: rank the collected candidates by pblex
+	/* pblex ranking: rank the collected candidates by pblex
 	 * unigram cost (rank_candidates truncates to MAXCANDS).
 	 * When ranking is off or the lexicon is not loaded, plain
 	 * truncation reproduces the historical first-MAXCANDS
@@ -2201,12 +3202,23 @@ search_impl(PoBoxSearchContext *ctx, UCHAR *pat)
 	if(rank_on() && pblex_ready())
 		rank_candidates(ctx,ctxpin,exact_end);
 	else {
+		/* No cost ranking: the typo tier still orders
+		 * the approximate segment (stable, scan order
+		 * inside a tier) before truncation. */
+		if(typo_on()) typo_reorder_tail(ctx,exact_end);
 		cand_truncate(ctx,MAXCANDS);
-		/* Context bias: the same lift as the ranking
-		 * path, over the truncated scan-order list;
-		 * context-pinned positions keep their places
-		 * (see bias_lift_fallback). */
+		/* Context bias v0: the same lift as the
+		 * ranking path, over the truncated scan-order
+		 * list; context-pinned positions keep their
+		 * places (see bias_lift_fallback). */
 		if(bias_active()) bias_lift_fallback(ctx,ctxpin,exact_end);
+		/* Typo model v1: the approximate segment's
+		 * start in the final list (the fallback lift
+		 * preserves positions across this boundary:
+		 * it lifts inside unpinned runs of each
+		 * segment separately). */
+		ctx->approx_start = (exact_end < ctx->ncands)
+			? exact_end : -1;
 	}
 
 	return ctx->ncands;
@@ -2214,7 +3226,7 @@ search_impl(PoBoxSearchContext *ctx, UCHAR *pat)
 
 /////////////////////////////////////////////////////////////////
 //
-//	9080X experimental reading normalization (BRANCH-ONLY).
+//	Reading normalization.
 //
 //	The dictionary stores many spelling-variant (reading,
 //	word) pairs for the same word, and some words are
@@ -2398,7 +3410,7 @@ norm_roma_to_kana(const UCHAR *in, int inlen, UCHAR *kana, int kanacap)
 
 /////////////////////////////////////////////////////////////////
 //
-//	9080X step 8: pblex-cost ranking of predictive candidates
+//	pblex ranking: pblex-cost ranking of predictive candidates
 //	(BRANCH-ONLY).
 //
 //	search_impl used to return candidates in raw dictionary
@@ -2627,6 +3639,7 @@ typedef struct {
 	int idx;
 	int pinned;
 	int cost;	/* -1 = no lexicon entry */
+	int tier;	/* typo model: substitution tier (0/1) */
 } RankItem;
 
 /* Strict ordering for the non-pinned tail: costed before
@@ -2642,6 +3655,16 @@ rank_item_greater(const RankItem *a, const RankItem *b)
 	return a->cost > b->cost;
 }
 
+/* Typo model ordering for the approximate/fallback group:
+ * the substitution tier is the primary key (plausible slips
+ * first); the cost rule above decides inside a tier. */
+static int
+rank_item_greater_typo(const RankItem *a, const RankItem *b)
+{
+	if(a->tier != b->tier) return a->tier > b->tier;
+	return rank_item_greater(a,b);
+}
+
 static void
 rank_candidates(PoBoxSearchContext *ctx, const int *pinned, int exact_end)
 {
@@ -2649,6 +3672,7 @@ rank_candidates(PoBoxSearchContext *ctx, const int *pinned, int exact_end)
 	RankItem sorted[POBOX_COLLECT_MAX];
 	UCHAR *cands[POBOX_COLLECT_MAX];
 	UCHAR *candspat[POBOX_COLLECT_MAX];
+	int candpen[POBOX_COLLECT_MAX];
 	int n = ctx->ncands, i, j, out, split, g;
 
 	if(n <= 0) return;
@@ -2656,6 +3680,7 @@ rank_candidates(PoBoxSearchContext *ctx, const int *pinned, int exact_end)
 		items[i].idx = i;
 		items[i].pinned = (pinned[i] || rank_is_learned(ctx,i)) ? 1 : 0;
 		items[i].cost = items[i].pinned ? -1 : rank_lex_cost(ctx,i);
+		items[i].tier = ctx->candpen[i];
 	}
 	/* Stable partition into sorted[]: pinned candidates
 	 * first, in their original relative order; the tail
@@ -2673,11 +3698,18 @@ rank_candidates(PoBoxSearchContext *ctx, const int *pinned, int exact_end)
 	while(split < n && sorted[split].idx < exact_end) split++;
 	for(g=0;g<2;g++){
 		int lo = (g == 0 ? j : split), hi = (g == 0 ? split : n);
+		/* Typo model: the tier key applies to the
+		 * approximate/fallback group (g == 1) only;
+		 * the exact group keeps the plain cost rule. */
+		int typo_key = (g == 1 && typo_on());
 		for(i=lo+1;i<hi;i++){
 			RankItem it = sorted[i];
 			int k;
 			for(k=i-1;k>=lo;k--){
-				if(!rank_item_greater(&sorted[k],&it)) break;
+				int greater = typo_key
+					? rank_item_greater_typo(&sorted[k],&it)
+					: rank_item_greater(&sorted[k],&it);
+				if(!greater) break;
 				sorted[k+1] = sorted[k];
 			}
 			sorted[k+1] = it;
@@ -2686,24 +3718,37 @@ rank_candidates(PoBoxSearchContext *ctx, const int *pinned, int exact_end)
 	for(i=0;i<n;i++){
 		cands[i] = ctx->cands[sorted[i].idx];
 		candspat[i] = ctx->candspat[sorted[i].idx];
+		candpen[i] = ctx->candpen[sorted[i].idx];
 	}
 	for(i=0;i<n;i++){
 		ctx->cands[i] = cands[i];
 		ctx->candspat[i] = candspat[i];
+		ctx->candpen[i] = candpen[i];
 	}
 	cand_truncate(ctx,MAXCANDS);
-	/* Context bias: with the visible list fixed, lift
-	 * boosted candidates inside the exact group and
-	 * inside the approximate/fallback group separately.
-	 * The pinned block [0,j) is never touched, and each
-	 * group's leader is protected by the lift's own
-	 * rule. */
-	if(bias_active()){
+	{
 		int n2 = ctx->ncands;
-		int pin_end = j < n2 ? j : n2;
 		int ex_end = split < n2 ? split : n2;
-		if(ex_end > pin_end) bias_lift_range(ctx,pin_end,ex_end);
-		if(n2 > ex_end) bias_lift_range(ctx,ex_end,n2);
+		/* Typo model v1: the approximate group's start
+		 * in the final list - the selection hook's
+		 * evidence boundary (see
+		 * typolearn_note_selection).  The context
+		 * bias lift below never moves a candidate
+		 * across this boundary or past the group's
+		 * leader, so setting it before the lift is
+		 * safe. */
+		ctx->approx_start = (ex_end < n2) ? ex_end : -1;
+		/* Context bias v0: with the visible list
+		 * fixed, lift boosted candidates inside the
+		 * exact group and inside each tier run of the
+		 * approximate group.  The pinned block [0,j)
+		 * is never touched, and each group's leader
+		 * is protected by the lift's own rule. */
+		if(bias_active()){
+			int pin_end = j < n2 ? j : n2;
+			if(ex_end > pin_end) bias_lift_range(ctx,pin_end,ex_end);
+			if(n2 > ex_end) bias_lift_tiered(ctx,ex_end,n2);
+		}
 	}
 }
 
@@ -3200,7 +4245,7 @@ pobox_normalize_reading(const unsigned char *in, unsigned char *out, int outcap)
 //
 POBOX_INT pobox_search(UCHAR *pat)
 {
-	/* 9080X normalization: search with the canonical form
+	/* Normalization: search with the canonical form
 	 * when the input parses completely; on failure keep the
 	 * original (historical behaviour for partial input). */
 	UCHAR canon[1024];
@@ -3276,6 +4321,11 @@ void pobox_searchctx_select(PoBoxSearchContext *ctx, POBOX_INT selindex)
 
 	if(ctx == NULL) return;
 	if(selindex < 0 || selindex >= ctx->ncands) return;
+
+	/* Typo model v1: record the rescue evidence
+	 * (see typolearn_note_selection) before the learning
+	 * dictionary below absorbs the selection. */
+	if(typo_on()) typolearn_note_selection(ctx,selindex);
 
 	w = ctx->cands[selindex];
 	p = ctx->candspat[selindex];

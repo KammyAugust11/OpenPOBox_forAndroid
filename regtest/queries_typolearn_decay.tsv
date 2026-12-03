@@ -1,0 +1,11 @@
+# Typo-model v1 gate set: lazy decay (d).
+# Run with --repeat 1.  tl_d_plain is the untouched koukoo
+# list (empty table); tl_d_before must differ from it
+# (promotion active), tl_d_main must equal it again
+# (promotion dropped by decay).  The tlcheckx assertions
+# pin the exact counts, so a missing or wrong halving
+# fails the run (exit 3).  Probe pair (o -> u): see
+# queries_typolearn.tsv for why (i -> u) no longer works.
+tl_d_plain	typolearn_decay	search	koukoo		Plain koukoo list before any learning event.
+tl_d_before	typolearn_decay	search	koukoo	epoch:10;tnote:ou;tnote:ou;epoch:11;tnote:ou;tlcheckx:ou:3:2	Count 3 over epochs {10,11} promotes pair (o,u): koukou must be lifted vs tl_d_plain.
+tl_d_main	typolearn_decay	search	koukoo	epoch:400;tnote:ou;tlcheckx:ou:2:3	Idle gap 389 > 300 halves the count 3 -> 1 before the new event (2 total, epochs {10,11,400}): promotion dropped, list back to tl_d_plain.
