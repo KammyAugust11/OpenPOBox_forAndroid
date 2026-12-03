@@ -363,6 +363,11 @@ private fun loadApproxPassPref(): Boolean =
 getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
 .getBoolean(PREF_APPROX_PASS, true)
 
+/** Reads the personal-typo-model preference. */
+private fun loadTypoModelPref(): Boolean =
+getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+.getBoolean(PREF_TYPO_MODEL, false)
+
 /** Reads the context-bias preference. */
 private fun loadContextBiasPref(): Boolean =
 getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
@@ -576,6 +581,7 @@ reloadHapticsPref()
 longPressMap = loadLongPressPrefs()
 longPressDelayMs = loadLongPressDelayPref()
 PoBoxEngine.setApproxPass(loadApproxPassPref())
+PoBoxEngine.setTypoModel(loadTypoModelPref())
 PoBoxEngine.setContextBias(loadContextBiasPref())
 PerfStats.attach(getSharedPreferences(PREFS_NAME, MODE_PRIVATE))
 val prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
@@ -872,6 +878,8 @@ reloadHapticsPref()
 reloadLongPressPrefs()
 longPressDelayMs = loadLongPressDelayPref()
 PoBoxEngine.setApproxPass(loadApproxPassPref())
+PoBoxEngine.setTypoModel(loadTypoModelPref())
+PoBoxEngine.bumpTypoEpoch()
 recordSeenPackage(attribute?.packageName)
 applyContextBias(attribute)
 reloadDynamicEnabledPref()
@@ -3472,6 +3480,14 @@ const val PREF_LONGPRESS_DELAY_MS = "longpress_delay_ms"
 // fix90 A/B: the engine's approximate (1-mismatch) candidate
 // pass; absent = on (historical behaviour).
 const val PREF_APPROX_PASS = "approx_pass"
+// Personal typo model: plausibility weighting, on-device
+// pair learning and the transposition rescue for the
+// approximate pass; absent = OFF (the merged line's
+// default; the 9080X line defaulted to on); off =
+// pre-model ordering. The model is NOT coupled to the
+// genre bias: it keeps following this switch alone
+// (Kammy, 2026-12-03).
+const val PREF_TYPO_MODEL = "typo_model"
 // Context bias: lift the active context's vocabulary
 // inside its ranking group; absent = on; off = pre-bias
 // ordering.

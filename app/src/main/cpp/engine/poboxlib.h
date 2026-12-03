@@ -76,19 +76,59 @@ void pobox_searchmode(POBOX_INT mode);
 // fix90: runtime gate for the approximate (1-mismatch) scan
 // pass in search_impl; 1 = on (historical behaviour, default).
 void pobox_set_approx_pass(POBOX_INT on);
-// Context bias: stably lift candidates whose surface word
-// is in the active context boost set inside their fix113
-// ranking group (never across the pinned block, a group
-// boundary, or a group leader); 1 = on (default; env
-// POBOX_CONTEXT_BIAS=0 also disables).  See
-// docs/context-bias-v0.md.
+// Personal typo model v0: weight the
+// approximate pass's rescues by substitution plausibility
+// (seeded confusion table); default OFF on the merged
+// line (env POBOX_TYPO_MODEL=1 enables on the host; the
+// Android settings switch drives it on device).  See
+// docs/typo-model-v0.md.
+void pobox_set_typo_model(POBOX_INT on);
+// Personal typo model v1: the
+// learned substitution-pair table on top of v0.  The
+// engine records a pair whenever a buried approximate
+// rescue is selected; pairs confirmed >= 3 times across
+// >= 2 epochs (input sessions) promote their rescues
+// above the v0 seed tiers.  Default ON (env
+// POBOX_TYPO_LEARN=0 also disables); an empty table is
+// byte-identical to v0.  See docs/typo-model-v1.md.
+void pobox_set_typo_learn(POBOX_INT on);
+// Typo model, research edition: the
+// syllable-transposition fallback pass and the measured
+// seed v2.  When the normal search collects fewer than
+// 10 candidates, adjacent-mora swaps of the query are
+// searched exactly and join the fallback group at the
+// transposition tier.  Default ON with the typo model
+// (env POBOX_TYPO_TRANSPO=0 also disables).  See
+// docs/typo-model-v2.md.
+void pobox_set_typo_transpo(POBOX_INT on);
+// Advance the epoch (one IME input session); the
+// service calls this at every input start.
+void pobox_typo_epoch_bump(void);
+// Host harness: set the epoch directly (fake sessions).
+void pobox_typo_set_epoch(int epoch);
+// Record one event for a (typed -> intended) pair in
+// the current epoch.  The selection hook calls this
+// after extracting the pair; the harness calls it
+// directly to exercise the table mechanics.
+void pobox_typo_learn_note(int typed, int intended);
+// Forget every learned pair and delete the table file.
+void pobox_typo_learn_reset(void);
+// Inspection: 1 when the pair is in the table, with
+// its saturating count and distinct-epoch count.
+int pobox_typo_learn_lookup(int typed, int intended, int *count, int *epochs);
+// Context bias v0: stably lift
+// candidates whose surface word is in the active context
+// boost set inside their ranking group (never across the
+// pinned block, a group/tier boundary, or a group leader);
+// 1 = on (default; env POBOX_CONTEXT_BIAS=0 also
+// disables).  See docs/context-bias-v0.md.
 void pobox_set_context_bias(POBOX_INT on);
 // Replace the boost set (UTF-8 surface words); an empty
 // set makes the bias a no-op.  On the host, the env var
 // POBOX_CONTEXT_BOOST (comma-separated words) seeds the
 // set when this has never been called.
 void pobox_set_context_boost(const char *const *words, POBOX_INT nwords);
-// 9080X experimental reading normalization (branch-only):
+// Reading normalization:
 // canonicalize a romaji reading (romaji -> kana -> canonical
 // romaji) so spelling variants reach the same dictionary
 // entries.  Returns 1 on success (out = canonical form),
@@ -97,7 +137,7 @@ void pobox_set_context_boost(const char *const *words, POBOX_INT nwords);
 // on/off (default ON; env POBOX_NORMALIZE=0 also disables).
 int pobox_normalize_reading(const unsigned char *in, unsigned char *out, int outcap);
 void pobox_set_normalize(int on);
-// 9080X step 8 (branch-only): pblex unigram-cost ranking of
+// pblex ranking: pblex unigram-cost ranking of
 // predictive-search candidates in pobox_search/pobox_search_ctx
 // (default ON; env POBOX_RANKING=0 also disables).  No-op when
 // the lexicon (pblex.bin) is not loaded.
