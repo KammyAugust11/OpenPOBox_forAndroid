@@ -136,7 +136,7 @@ typedef unsigned char UC;
 //
 /////////////////////////////////////////////////////////////////
 
-#define RKN 238
+#define RKN 240
 
 typedef struct {
 	const UC *roma;

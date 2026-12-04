@@ -16,10 +16,10 @@ InitRomaTable()
 {
 	RomaKana *rktable;
 #ifdef UNIX
-	rktable = (RomaKana*)malloc(sizeof(RomaKana)*238);
+	rktable = (RomaKana*)malloc(sizeof(RomaKana)*240);
 #endif
 #ifdef PALM
-	rktable = (RomaKana*)MemPtrNew(sizeof(RomaKana)*238);
+	rktable = (RomaKana*)MemPtrNew(sizeof(RomaKana)*240);
 #endif
 	rktable[0].roma = ",";	rktable[0].kana = "\241\242";
 	rktable[1].roma = "-";	rktable[1].kana = "\241\274";
@@ -259,6 +259,22 @@ InitRomaTable()
 	rktable[235].roma = "zyi";	rktable[235].kana = "\244\270\244\243";
 	rktable[236].roma = "zyo";	rktable[236].kana = "\244\270\244\347";
 	rktable[237].roma = "zyu";	rktable[237].kana = "\244\270\244\345";
+	/* fix119 (project addition, not from rklist): the
+	 * "l" spellings of the small tsu, mirroring "xtsu"
+	 * (214) / "xtu" (215).  The rest of the small-kana
+	 * "l" family (la/le/li/lo/lu/lwa/lya/lye/lyi/lyo/
+	 * lyu, rows 101-111) was already in the table, but
+	 * "ltsu"/"ltu" were missing, so an l-typist's small
+	 * tsu failed to parse at all.  Appended at the end
+	 * rather than in the l block: every consumer is
+	 * either longest-match (the normalizer parser and
+	 * the transposition splitter) or a full scan, and
+	 * the first-match consumers (Roma2Kana, pbconv)
+	 * have no competing row that is a prefix of
+	 * "ltsu"/"ltu", so the position cannot change any
+	 * existing conversion. */
+	rktable[238].roma = "ltsu";	rktable[238].kana = "\244\303";
+	rktable[239].roma = "ltu";	rktable[239].kana = "\244\303";
 	return rktable;
 }
 
@@ -284,7 +300,7 @@ Roma2Kana(unsigned char *roma, unsigned char *kana, RomaKana *rktable)
 	r = buf;
 	*kana = '\0';
 	while(*r){
-		for(i=0;i<238;i++){
+		for(i=0;i<240;i++){
 			rk = rktable+i;
 			len = StrLen(rk->roma);
 			if(StrNCompare(r,rk->roma,len)==0){
@@ -293,7 +309,7 @@ Roma2Kana(unsigned char *roma, unsigned char *kana, RomaKana *rktable)
 				break;
 			}
 		}
-		if(i >= 238){
+		if(i >= 240){
 			if(*r == 'n' && *(r+1) == 'n'){
 				/* "nn" is always a single \244\363, both
 				   n's consumed, whatever follows: a vowel

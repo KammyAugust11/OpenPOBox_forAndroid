@@ -2754,7 +2754,7 @@ okurigana_add(PoBoxSearchContext *ctx, Dict *dict, int idx, UCHAR *pat, UCHAR *k
 #define TYPO_TRANSPO_MAXMORA	32
 /* Entries in rktable (romakana_he.c); mirrors NORM_RKN
  * in the normalization section below. */
-#define TYPO_RKN		238
+#define TYPO_RKN		240
 
 static int transpo_flag = -1;
 
@@ -3277,7 +3277,7 @@ pobox_set_normalize(int on)
 }
 
 #define NORM_MAXIN	512	/* longest input normalized */
-#define NORM_RKN	238	/* entries in rktable (romakana_he.c) */
+#define NORM_RKN	240	/* entries in rktable (romakana_he.c) */
 
 static int
 norm_is_vowel(int c)
