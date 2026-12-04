@@ -228,3 +228,16 @@ msp005	motorsport	search	ojie		fix122: WRC champion. ojie must surface Ogier.
 msp006	motorsport	search	katsutatakamoto		fix122: WRC current Rally1 Japanese driver. katsutatakamoto must surface Katsuta Takamoto (kanji).
 msp007	motorsport	search	tsuboishou		fix122: SUPER GT GT500 2025 champion. tsuboishou must surface Tsuboi Sho (kanji).
 msp008	motorsport	search	emusupo-tsu		fix122: WRC team / operating company. emusupo-tsu must surface M-Sport.
+ime001	legacy_rank	search	ji-bo-do		fix123 IME layer: ji-bo-do must surface Gboard and its katakana name (Kammy 2026-12-04: Gboard never appeared).
+ime002	legacy_rank	search	shimeji		fix123 IME layer: shimeji must surface Simeji and its katakana name.
+ime003	legacy_rank	search	suifutoki-		fix123 IME layer: suifutoki- must surface SwiftKey and its katakana name.
+ime004	legacy_rank	search	mozuku		fix123 IME layer: mozuku must surface Mozc inside the window (seaweed entries share the reading).
+ime005	legacy_rank	search	pobokkusu		fix123 IME layer: pobokkusu must surface POBox and its katakana name.
+ime006	legacy_rank	search	o-punpobokkusu		fix123 IME layer: o-punpobokkusu must surface OpenPOBox and its katakana name.
+ime007	legacy_rank	search	gu-gurunihongonyuuryoku		fix123 IME layer: the full Google Japanese Input reading must surface the Google Japanese Input surfaces.
+hst001	legacy_rank	search	ekkususa-ba-		fix123 hosting layer: ekkususa-ba- must surface XServer and its katakana name (Kammy 2026-12-04).
+hst002	legacy_rank	search	uebuari-na		fix123 hosting layer: uebuari-na must surface WebArena and its katakana name (Kammy 2026-12-04).
+hst003	legacy_rank	search	sakurainta-netto		fix123 hosting layer: sakura inta-netto must surface Sakura Internet.
+hst004	legacy_rank	search	roripoppu		fix123 hosting layer: roripoppu must surface Lolipop and its katakana name.
+hst005	legacy_rank	search	konoha		fix123 hosting layer: konoha must surface ConoHa (konoha leaf entry shares the reading).
+hst006	legacy_rank	search	hetemuru		fix123 hosting layer: hetemuru must surface heteml and its katakana name.
