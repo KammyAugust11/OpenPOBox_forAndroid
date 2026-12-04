@@ -241,3 +241,11 @@ hst003	legacy_rank	search	sakurainta-netto		fix123 hosting layer: sakura inta-ne
 hst004	legacy_rank	search	roripoppu		fix123 hosting layer: roripoppu must surface Lolipop and its katakana name.
 hst005	legacy_rank	search	konoha		fix123 hosting layer: konoha must surface ConoHa (konoha leaf entry shares the reading).
 hst006	legacy_rank	search	hetemuru		fix123 hosting layer: hetemuru must surface heteml and its katakana name.
+hst007	legacy_rank	search	dejitaruo-shan		fix124 VPS layer: dejitaruo-shan must surface DigitalOcean and its katakana name (Kammy 2026-12-04).
+hst008	legacy_rank	search	rino-do		fix124 VPS layer: rino-do must surface Linode and its katakana name (Kammy 2026-12-04).
+hst009	legacy_rank	search	barucha-		fix124 VPS layer: barucha- must surface Vultr and its katakana name (Kammy 2026-12-04).
+hst010	legacy_rank	search	varucha-		fix124 VPS layer: varucha- must surface Vultr and its katakana name (Kammy 2026-12-04).
+hst011	legacy_rank	search	hettsuna-		fix124 VPS layer: hettsuna- must surface Hetzner and its katakana name (Kammy 2026-12-04).
+hst012	legacy_rank	search	o-buieichikuraudo		fix124 VPS layer: o-buieichikuraudo must surface OVHcloud (Kammy 2026-12-04).
+hst013	legacy_rank	search	appukuraudo		fix124 VPS layer: appukuraudo must surface UpCloud and its katakana name (Kammy 2026-12-04).
+hst014	legacy_rank	search	kamatera		fix124 VPS layer: kamatera must surface Kamatera and its katakana name (Kammy 2026-12-04).
