@@ -259,3 +259,6 @@ msp015	motorsport	search	mazepin		fix125: recent notable. mazepin must surface M
 msp016	motorsport	search	sherubi-		fix125: driver-constructor. sherubi- must surface Shelby.
 msp017	motorsport	search	rondenisu		fix125: team principal. rondenisu must surface Ron Dennis.
 msp018	motorsport	search	betteru		fix125: standard rendering addition. betteru must surface Bettel (Vettel).
+msp019	motorsport	search	arekkusuarubon		fix126: nickname full name. arekkusuarubon must surface Albon / Alex Albon.
+msp020	motorsport	search	arekkusu		fix126: English given name. arekkusu must surface Alex in the window.
+msp021	motorsport	search	makkusu		fix126: English given name. makkusu must surface Max in the window.
