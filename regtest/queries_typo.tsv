@@ -59,3 +59,8 @@ transpo001	typo_transpo	search	nokajo		Syllable transposition (no|ka|jo -> ka|no
 transpo002	typo_transpo	search	dewan		Syllable transposition across the n mora (de|wa|n -> de|n|wa): 電話 family rescued by the transposition tier.
 transpo003	typo_transpo	search	tokoro		Control: a full 40-candidate list; the saturation trigger fires but the swapped variants (kotoro/toroko) have no exact hits, so the list stays the ordinary one, byte-identical.
 transpo004	typo_transpo	search	kotoro		Saturation-trigger proof (v2.1): the classic Baba-Suzuki example; the approximate group saturates the window (71 collected, 67 implausible), so the pass fires on saturation and ところ surfaces at the transposition tier, displacing the implausible tail (docs/typo-model-v2.md).
+ktypo001	typo_kunrei	search	tukue		fix121: kunrei-style input (tu = tsu); also switches the typed-spelling substitution pass on for the rows below (automatic mode: on once a kunrei spelling has been typed). expect:机 at the head.
+ktypo002	typo_kunrei	search	rukue		fix121: one wrong key in the typed spelling (r for t: tukue). In canonical spelling rukue / tsukue are not one substitution apart, so 机 used to sit at index 10 graded weak; it must be a strong-tier rescue near the head. expect:机 orig:tukue sub:0:t>r
+ktypo003	typo_kunrei	search	rigau		fix121: r for t in tigau (chigau). 違う was not in the list at all. expect:違う orig:tigau sub:0:t>r
+ktypo004	typo_kunrei	search	ayasin		fix121: a for s in syasin (shashin). 写真 was not in the list at all. expect:写真 orig:syasin sub:0:s>a
+ktypo005	typo_kunrei	search	xikan		fix121: x for z in zikan (jikan). The canonical strings are one substitution apart (x>j), which graded 時間 implausible; the typed pair x>z is plausible. expect:時間 orig:zikan sub:0:z>x

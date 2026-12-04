@@ -213,3 +213,8 @@ sml002	smallkana_l	search	ltsu		fix119: full l spelling of the small tsu. Before
 sml003	smallkana_l	search	ltuka		fix119: word-internal ltu. Before fix119 ltuka returned 4 junk candidates (literal ltuka surfaces); it must now return the canonical kk- list identical to xtuka, small-tsu compounds at the top.
 sml004	smallkana_l	search	la		fix119: l small-a. The la row existed in rktable, so la already parsed to the small-a canonical (list byte-identical to xa, premise-checked in fix119); this row pins that behaviour.
 sml005	smallkana_l	search	lya		fix119: l small-ya. lya already parsed to the small-ya canonical (list byte-identical to xya, premise-checked in fix119) and surfaces the kya-family; this row pins that behaviour.
+kun001	kunrei_partial	search	sinb		fix120: kunrei-style reading cut inside a mora. sinb does not parse, so it used to be searched as typed against the canonical (shinb...) dictionary and returned only approximate-pass noise; it must now be searched as shinb and lead with the shinbun family.
+kun002	kunrei_partial	search	zyouh		fix120: zyouh must be searched as jouh and surface jouhou (it used to return ryouhou-family noise).
+kun003	kunrei_partial	search	tyuug		fix120: tyuug must be searched as chuug and surface chuugoku / chuugaku.
+kun004	kunrei_partial	search	syas		fix120: the unfinished mora itself is canonicalised when every vowel completion agrees (sya/syu/syo -> sh): syas must be searched as shas and surface shashin.
+kun005	kunrei_partial	search	kat		fix120 control: a hepburn-style partial reading is its own canonical form; kat must return the same list as before fix120.

@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import android.os.Bundle
 import android.widget.Button
 import android.widget.EditText
+import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.RadioButton
 import android.widget.RadioGroup
@@ -296,7 +297,15 @@ class AppCategoryActivity : Activity() {
                 val index = checked?.tag as? Int ?: return@setOnCheckedChangeListener
                 setUserGenre(pkg, choices[index].second)
             }
-            row.addView(group)
+            // Nine choices in one horizontal row are far wider
+            // than a phone screen, and the page only scrolls
+            // vertically: the choices past the edge (その他…,
+            // 自動) could not be reached. Let the row scroll
+            // sideways.
+            row.addView(HorizontalScrollView(this).apply {
+                isHorizontalScrollBarEnabled = true
+                addView(group)
+            })
             listLayout.addView(row)
         }
     }

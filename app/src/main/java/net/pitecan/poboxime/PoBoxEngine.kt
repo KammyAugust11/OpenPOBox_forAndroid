@@ -72,72 +72,55 @@ object PoBoxEngine {
     var searchCount: Long = 0
         private set
 
-    // ---- exact-search pruning (performance) -------------------------
-    //
-    // An engine search costs a full linear scan of both
-    // dictionaries (~35-45 ms on a mid-range phone), and the
-    // auxiliary passes (partial candidates)
-    // issue many exact searches per keystroke. The readings
-    // index lets those passes skip searches that provably
-    // return nothing but the engine's generated forms: in an
-    // exact search, every candidate whose pattern equals the
-    // queried pattern is either one of the three generated
-    // forms (hiragana / katakana / raw, always added by
-    // search_impl) or a dictionary entry whose reading IS the
-    // pattern (word and context segments both match on the
-    // entry's own pattern; the okurigana segment never runs
-    // in exact mode). So if the pattern is not a reading in
-    // either dictionary, the exact result is exactly the
-    // generated forms, which the caller can synthesise locally
-    // for free. The index therefore only needs the SET of
-    // readings, stored as a sorted array of their Java string
-    // hashes (~195k readings -> ~0.8 MB): a hash collision can
-    // only cause a false positive (an unnecessary real search),
-    // never a false negative.
-    //
-    // Learned entries are covered two ways: the index is built
-    // from the dictionary FILES (the learning dictionary file
-    // included), and readings learned at runtime (register(),
-    // and select(), which learns under the selected candidate's
-    // own pattern) are added to a session set as they happen.
-
-    /** Sorted hashes of every reading in both dictionary files. */
-    @Volatile
-    private var readingsIndex: IntArray? = null
-
-    /** Files the readings index is built from (set by [init]);
-     * the build starts on the first [mayHaveReading] call. */
-    private var indexLearnFile: File? = null
-    private var indexMainFile: File? = null
-    @Volatile
-    private var indexBuildStarted = false
-
-    /** Hashes of readings learned since the index was built. */
-    private val learnedReadingHashes = HashSet<Int>()
-
-    /**
-     * Results of recent exact searches, keyed by pattern. An
-     * exact search's result depends on the dictionaries and on
-     * the engine context, so the cache is dropped whenever
-     * either can change: select(), register(), setContext()
-     * and clearContext() all clear it.
-     */
-    private val exactCache =
-        object : LinkedHashMap<String, List<Pair<String, String>>>(
-            64, 0.75f, true
-        ) {
-            override fun removeEldestEntry(
-                eldest: MutableMap.MutableEntry<
-                    String, List<Pair<String, String>>>
-            ): Boolean = size > EXACT_CACHE_MAX
-        }
-
     /** Result pairs of the most recent [searchWithPatterns]
      * call; select() learns under the selected pair's pattern,
      * mirroring the engine's candspat[selindex]. */
     private var lastSearchResults: List<Pair<String, String>> = emptyList()
 
-    private const val EXACT_CACHE_MAX = 256
+    /** The pattern the engine actually ran the most recent
+     * [searchWithPatterns] with: the canonical spelling of the
+     * typed reading ("sinbun" is searched as "shinbun", the
+     * unfinished "syas" as "shas"). Candidate patterns are in
+     * this spelling, so anything that compares them with the
+     * input must compare with this, not with what was typed. */
+    var lastSearchQuery: String = ""
+        private set
+
+    /** Typo tier of each candidate of the most recent
+     * [searchWithPatterns], parallel to its result. Low four
+     * bits: 0 learned pair, 1 strong (or not a rescue at
+     * all), 2 weak, 3 syllable transposition, 4 implausible;
+     * [TIER_RESCUE] is added for a plausible typo rescue.
+     * All 0 while the typo model is off. */
+    var lastSearchTiers: ByteArray = ByteArray(0)
+        private set
+
+    /** Flag in a [lastSearchTiers] byte: the candidate is a
+     * plausible typo rescue (POBOX_TIER_RESCUE in poboxlib.h). */
+    const val TIER_RESCUE = 0x10
+
+    /** Whether the personal typo model is switched on. */
+    fun isTypoModelOn(): Boolean = typoModel
+
+    /** Bit of [nextKeys] set when at least one key was
+     * confirmed by a candidate; without it the candidate list
+     * says nothing about the next key. */
+    const val NEXT_KEYS_EVIDENCE = 1 shl 30
+
+    /**
+     * Assist keyboards: the letter keys that can follow
+     * [typed] (the input as typed), judged from the candidates
+     * of the most recent [searchWithPatterns] - which must be
+     * the search for that very input. Bit (c - 'a') is set
+     * when key c is possible. The engine judges each key in
+     * its own (canonical) spelling, so kunrei-style input is
+     * handled: after "s" the key y is possible (sy -> sh),
+     * after "t" the keys i and u (ti -> chi, tu -> tsu).
+     */
+    fun nextKeys(typed: String): Int {
+        if (!isInitialized || typed.isEmpty()) return 0
+        return nativeNextKeys(typed.toByteArray(EUC_JP))
+    }
 
     // The IME's SharedPreferences file (the settings screens use
     // the same name) and the bundled-asset version markers the
@@ -185,14 +168,7 @@ object PoBoxEngine {
             mainDictFile?.absolutePath,
             lexiconFile?.absolutePath
         )
-        // The readings index is built on first use (see
-        // mayHaveReading), not here: building it reads both
-        // dictionary files in full (~7 MB) and holds a large
-        // transient hash set, which every IME start paid for
-        // even though nothing on the typing path consults it.
         if (isInitialized) {
-            indexLearnFile = learnDictFile
-            indexMainFile = mainDictFile
             nativeSetApproxPass(approxPass)
             nativeSetTypoModel(typoModel)
             nativeSetContextBias(contextBias)
@@ -378,98 +354,6 @@ object PoBoxEngine {
         if (isInitialized) nativeLexiconEntries() else -2
 
     /**
-     * Build the readings index from the dictionary files on a
-     * background thread. Until it is ready, [mayHaveReading]
-     * answers true for everything, so behaviour is unchanged.
-     * The scan works on raw bytes: a reading is the field
-     * before the first TAB of each line, and for the ASCII
-     * bytes readings consist of, the Java string hash can be
-     * accumulated byte by byte without materialising strings.
-     * Any failure leaves the index unbuilt (never prune).
-     */
-    private fun buildReadingsIndexAsync(learnFile: File, mainFile: File?) {
-        val thread = Thread {
-            try {
-                // A growable primitive array instead of a
-                // HashSet<Int>: ~200k boxed entries cost several
-                // MB of transient heap; the sort + dedup below
-                // gives the same sorted set.
-                var hashes = IntArray(1 shl 16)
-                var count = 0
-                for (file in listOfNotNull(mainFile, learnFile)) {
-                    val bytes = file.readBytes()
-                    var lineStart = 0
-                    var i = 0
-                    while (i <= bytes.size) {
-                        if (i == bytes.size || bytes[i] == '\n'.code.toByte()) {
-                            var fieldEnd = lineStart
-                            while (fieldEnd < i &&
-                                bytes[fieldEnd] != '\t'.code.toByte()
-                            ) {
-                                fieldEnd++
-                            }
-                            if (fieldEnd > lineStart) {
-                                var h = 0
-                                for (j in lineStart until fieldEnd) {
-                                    h = 31 * h + (bytes[j].toInt() and 0xFF)
-                                }
-                                if (count == hashes.size) {
-                                    hashes = hashes.copyOf(hashes.size * 2)
-                                }
-                                hashes[count++] = h
-                            }
-                            lineStart = i + 1
-                        }
-                        i++
-                    }
-                }
-                hashes.sort(0, count)
-                var unique = 0
-                for (k in 0 until count) {
-                    if (unique == 0 || hashes[k] != hashes[unique - 1]) {
-                        hashes[unique++] = hashes[k]
-                    }
-                }
-                val sorted = hashes.copyOf(unique)
-                synchronized(learnedReadingHashes) {
-                    learnedReadingHashes.clear()
-                }
-                readingsIndex = sorted
-            } catch (t: Throwable) {
-                // No index: mayHaveReading stays permissive.
-            }
-        }
-        thread.isDaemon = true
-        thread.name = "pobox-readings-index"
-        thread.start()
-    }
-
-    /**
-     * True when an exact search for [pattern] could return a
-     * dictionary candidate (i.e. [pattern] is, or may be, a
-     * reading in either dictionary). False is a proof that the
-     * exact result is only the generated forms.
-     */
-    fun mayHaveReading(pattern: String): Boolean {
-        val index = readingsIndex
-        if (index == null) {
-            // Lazy start of the background build; until it is
-            // ready the answer stays permissive, as before.
-            val learn = indexLearnFile
-            if (!indexBuildStarted && learn != null) {
-                indexBuildStarted = true
-                buildReadingsIndexAsync(learn, indexMainFile)
-            }
-            return true
-        }
-        val h = pattern.hashCode()
-        synchronized(learnedReadingHashes) {
-            if (learnedReadingHashes.contains(h)) return true
-        }
-        return index.binarySearch(h) >= 0
-    }
-
-    /**
      * Canonicalise a typed romaji pattern to the dictionary's
      * reading convention. Dictionary readings write ん with a
      * single "n" (e.g. 変換 is "henkan"), but users coming from
@@ -482,8 +366,7 @@ object PoBoxEngine {
      * and the readings genuinely contain it - "konna",
      * "kanni", "konnyaku" - so it is kept), or at the end of
      * the pattern. Applied at every search entry point below
-     * so the searched pattern, the readings-index test and the
-     * exact-search cache all see the same canonical form.
+     * so every search sees the same form.
      */
     fun normalizePattern(pattern: String): String {
         if (!pattern.contains("nn")) return pattern
@@ -510,31 +393,6 @@ object PoBoxEngine {
             cur = sb.toString()
             if (!changed) return cur
         }
-    }
-
-    /**
-     * Exact search (prefixMode = false) with pruning: when the
-     * readings index proves [pattern] is not a dictionary
-     * reading, the engine's answer is synthesised locally (the
-     * three generated forms, in engine order, deduplicated by
-     * word as the engine dedupes them) instead of paying for a
-     * full dictionary scan. Results are cached per pattern;
-     * see [exactCache] for the invalidation rule.
-     */
-    fun searchExactWithPatterns(
-        pattern: String
-    ): List<Pair<String, String>> {
-        val canonical = normalizePattern(pattern)
-        synchronized(exactCache) {
-            exactCache[canonical]?.let { return it }
-        }
-        val result = if (mayHaveReading(canonical)) {
-            searchWithPatterns(canonical, prefixMode = false)
-        } else {
-            generatedForms(canonical)
-        }
-        synchronized(exactCache) { exactCache[canonical] = result }
-        return result
     }
 
     /**
@@ -565,17 +423,6 @@ object PoBoxEngine {
         return out
     }
 
-    private fun noteLearnedReading(pattern: String?) {
-        if (pattern.isNullOrEmpty()) return
-        synchronized(learnedReadingHashes) {
-            learnedReadingHashes.add(pattern.hashCode())
-        }
-    }
-
-    private fun clearExactCache() {
-        synchronized(exactCache) { exactCache.clear() }
-    }
-
     /**
      * Predictive search for a romaji [pattern].
      * [prefixMode] = true requests prefix/fuzzy search (the trailing-space
@@ -598,18 +445,34 @@ object PoBoxEngine {
     fun searchWithPatterns(pattern: String, prefixMode: Boolean): List<Pair<String, String>> {
         if (!isInitialized) return emptyList()
         searchCount++
-        val raw = nativeSearch(
-            normalizePattern(pattern).toByteArray(EUC_JP), prefixMode
-        ) ?: return emptyList()
-        val result = ArrayList<Pair<String, String>>(raw.size / 2)
+        val searched = normalizePattern(pattern)
+        val raw = nativeSearch(searched.toByteArray(EUC_JP), prefixMode)
+        if (raw == null) {
+            lastSearchResults = emptyList()
+            lastSearchQuery = searched
+            lastSearchTiers = ByteArray(0)
+            return emptyList()
+        }
+        // Layout: (word, pattern) pairs, then two trailing
+        // elements - the pattern the engine searched with and
+        // one typo-tier byte per candidate (see pobox_jni.c).
+        val pairsEnd = if (raw.size >= 2) raw.size - 2 else 0
+        val result = ArrayList<Pair<String, String>>(pairsEnd / 2)
         var i = 0
-        while (i + 1 < raw.size) {
+        while (i + 1 < pairsEnd) {
             val word = decodeCandidate(raw[i])
             val pat = String(raw[i + 1], EUC_JP)
             result.add(word to pat)
             i += 2
         }
         lastSearchResults = result
+        lastSearchQuery = if (raw.size >= 2) {
+            String(raw[raw.size - 2], EUC_JP).ifEmpty { searched }
+        } else {
+            searched
+        }
+        lastSearchTiers =
+            if (raw.size >= 2) raw[raw.size - 1] else ByteArray(0)
         return result
     }
 
@@ -689,15 +552,14 @@ object PoBoxEngine {
      * learned (each word under its reading, plus the pair
      * "previous word -> word"), and the next-word context moves
      * to its last segment. Call it BEFORE the next [convert].
-     * [readings] is the candidate's [Conversion.readings]; the
-     * exact-search pruning index must know every reading the
-     * learning dictionary gains.
+     * [readings] is the candidate's [Conversion.readings]
+     * (unused since the exact-search pruning index was
+     * removed; kept so callers need not change).
      */
+    @Suppress("UNUSED_PARAMETER")
     fun convertSelect(index: Int, readings: List<String>) {
         if (!isInitialized) return
-        for (reading in readings) noteLearnedReading(reading)
         nativeConvertSelect(index)
-        clearExactCache()
     }
 
     /**
@@ -726,7 +588,6 @@ object PoBoxEngine {
     fun nextSelect(index: Int, learn: Boolean = true) {
         if (!isInitialized) return
         nativeNextSelect(index, learn)
-        clearExactCache()
     }
 
     /**
@@ -824,12 +685,10 @@ object PoBoxEngine {
 
     fun setContext(text: String) {
         if (isInitialized) nativeSetContext(text.toByteArray(Charsets.UTF_8))
-        clearExactCache()
     }
 
     fun clearContext() {
         if (isInitialized) nativeClearContext()
-        clearExactCache()
     }
 
     /**
@@ -846,14 +705,7 @@ object PoBoxEngine {
      */
     fun select(index: Int) {
         if (!isInitialized) return
-        // The engine learns the selected word under the
-        // candidate's own pattern (candspat[selindex]); record
-        // that reading so the pruning index stays a superset,
-        // and drop the exact cache: learning also moves the
-        // entry to the front of the dictionary.
-        noteLearnedReading(lastSearchResults.getOrNull(index)?.second)
         nativeSelect(index)
-        clearExactCache()
     }
 
     /**
@@ -939,8 +791,6 @@ object PoBoxEngine {
         // dictionary format), so learned entries decode the same
         // way as bundled ones.
         nativeRegister(word.toByteArray(Charsets.UTF_8), pattern.toByteArray(EUC_JP))
-        noteLearnedReading(pattern)
-        clearExactCache()
     }
 
     /**
@@ -999,7 +849,6 @@ object PoBoxEngine {
     fun deleteLearned(entry: LearnEntry): Int {
         if (!isInitialized) return -1
         val removed = nativeDeleteLearnPair(entry.wordBytes, entry.patternBytes)
-        if (removed > 0) clearExactCache()
         return removed
     }
 
@@ -1016,7 +865,6 @@ object PoBoxEngine {
         val removed = nativeDeleteLearnPair(
             word.toByteArray(EUC_JP), pattern.toByteArray(EUC_JP)
         )
-        if (removed > 0) clearExactCache()
         return removed
     }
 
@@ -1028,7 +876,6 @@ object PoBoxEngine {
     fun clearPairLearning(): Int {
         if (!isInitialized) return -1
         val removed = nativeClearPairs()
-        if (removed > 0) clearExactCache()
         return removed
     }
 
@@ -1039,7 +886,6 @@ object PoBoxEngine {
     fun clearAllLearning(): Int {
         if (!isInitialized) return -1
         val removed = nativeClearLearning()
-        if (removed > 0) clearExactCache()
         return removed
     }
 
@@ -1055,7 +901,6 @@ object PoBoxEngine {
     fun importLearning(path: String): IntArray? {
         if (!isInitialized) return null
         val counts = nativeImportLearning(path)
-        if (counts != null && counts[0] > 0) clearExactCache()
         return counts
     }
 
@@ -1077,7 +922,6 @@ object PoBoxEngine {
         nativeClose()
         isInitialized = false
         lastSearchResults = emptyList()
-        clearExactCache()
     }
 
     /**
@@ -1125,6 +969,7 @@ object PoBoxEngine {
     private external fun nativeSetApproxPass(on: Boolean)
     private external fun nativeSetTypoModel(on: Boolean)
     private external fun nativeTypoEpochBump()
+    private external fun nativeNextKeys(typed: ByteArray): Int
     private external fun nativeResetTypoLearning()
     private external fun nativeSetContextBias(on: Boolean)
     private external fun nativeSetContextBoost(words: Array<String>)

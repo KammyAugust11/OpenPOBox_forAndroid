@@ -299,7 +299,14 @@ Java_net_pitecan_poboxime_PoBoxEngine_nativeSearch(JNIEnv *env, jobject thiz,
      * next-key possibilities (assist keyboards). */
     jclass byteArrayClass = (*env)->FindClass(env, "[B");
     if (!byteArrayClass) return NULL;
-    jobjectArray result = (*env)->NewObjectArray(env, 2 * n, byteArrayClass, NULL);
+    /* Two trailing elements after the pairs: the pattern the
+     * engine actually searched with (canonical spelling - the
+     * one the candidate patterns are in), and one typo-tier
+     * byte per candidate.  The UI ranks by how much of the
+     * typed reading a candidate's pattern covers; it must
+     * compare in the engine's spelling, and it must not bury
+     * the typo model's rescues. */
+    jobjectArray result = (*env)->NewObjectArray(env, 2 * n + 2, byteArrayClass, NULL);
     if (!result) return NULL;
     for (int i = 0; i < n; i++) {
         jbyteArray w = to_bytes(env, cands[i] ? cands[i] : (unsigned char *)"");
@@ -308,6 +315,20 @@ Java_net_pitecan_poboxime_PoBoxEngine_nativeSearch(JNIEnv *env, jobject thiz,
         jbyteArray p = to_bytes(env, candpats[i] ? candpats[i] : (unsigned char *)"");
         (*env)->SetObjectArrayElement(env, result, 2 * i + 1, p);
         (*env)->DeleteLocalRef(env, p);
+    }
+    {
+        unsigned char tiers[MAXCANDS];
+        int nt = pobox_getcandtiers(tiers, 0, n);
+        jbyteArray q = to_bytes(env, (unsigned char *)pobox_lastquery());
+        (*env)->SetObjectArrayElement(env, result, 2 * n, q);
+        (*env)->DeleteLocalRef(env, q);
+        jbyteArray t = (*env)->NewByteArray(env, nt);
+        if (t) {
+            if (nt > 0)
+                (*env)->SetByteArrayRegion(env, t, 0, nt, (const jbyte *)tiers);
+            (*env)->SetObjectArrayElement(env, result, 2 * n + 1, t);
+            (*env)->DeleteLocalRef(env, t);
+        }
     }
     return result;
 }
@@ -371,6 +392,19 @@ Java_net_pitecan_poboxime_PoBoxEngine_nativeTypoEpochBump(JNIEnv *env, jobject t
     /* Typo model v1: one epoch = one input session; the
      * service bumps it at every input start. */
     pobox_typo_epoch_bump();
+}
+
+JNIEXPORT jint JNICALL
+Java_net_pitecan_poboxime_PoBoxEngine_nativeNextKeys(JNIEnv *env, jobject thiz,
+                                                     jbyteArray typed) {
+    /* Assist keyboards: letter keys that can follow the typed
+     * input, judged from the last search (pobox_nextkeys). */
+    if (!initialized || !typed) return 0;
+    unsigned char *t = dup_bytes(env, typed);
+    if (!t) return 0;
+    jint mask = (jint)pobox_nextkeys(t);
+    free(t);
+    return mask;
 }
 
 JNIEXPORT void JNICALL
