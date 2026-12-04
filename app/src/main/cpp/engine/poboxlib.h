@@ -136,6 +136,29 @@ void pobox_set_context_boost(const char *const *words, POBOX_INT nwords);
 // load-time rewrite and the search-side canonicalization
 // on/off (default ON; env POBOX_NORMALIZE=0 also disables).
 int pobox_normalize_reading(const unsigned char *in, unsigned char *out, int outcap);
+
+/* The pattern the last search ran with (the canonical form of
+ * the input when normalization applied); candidate patterns
+ * are in this spelling.  Valid until the next search. */
+const unsigned char *pobox_lastquery(void);
+
+/* Typo tiers of the last search's candidates [first, first+n),
+ * low four bits: 0 learned, 1 strong / not a rescue, 2 weak,
+ * 3 transposition, 4 implausible; all 0 while the typo model
+ * is off.  POBOX_TIER_RESCUE is added for a plausible typo
+ * rescue of the approximate group. */
+#define POBOX_TIER_RESCUE 0x10
+POBOX_INT pobox_getcandtiers(unsigned char *tiers, POBOX_INT first, POBOX_INT n);
+
+/* Assist keyboards: letter keys that can follow the input
+ * typed, from the last search's candidates (bit c - 'a';
+ * bit 30 = at least one key confirmed by a candidate). */
+unsigned int pobox_nextkeys(const unsigned char *typed);
+
+/* Typo model, typed-spelling substitutions (kunrei-style
+ * input): 0 off, 1 always, 2 automatic (on once a kunrei
+ * spelling has been typed; the default). */
+void pobox_set_typo_kunrei(POBOX_INT mode);
 void pobox_set_normalize(int on);
 // pblex ranking: pblex unigram-cost ranking of
 // predictive-search candidates in pobox_search/pobox_search_ctx

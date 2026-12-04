@@ -122,11 +122,25 @@ val consumedRaw: Int? = null,
 val nextIndex: Int? = null,
 /** A punctuation variant for the mark just inserted:
 * committing it replaces that mark (see commitCandidate). */
-val punctVariant: Boolean = false
+val punctVariant: Boolean = false,
+/** The engine's typo tier for this candidate (engine
+* candidates only; see PoBoxEngine.lastSearchTiers). */
+val typoTier: Int = 0
 )
 
 private val composing = StringBuilder()
 private var candidates: List<DisplayCandidate> = emptyList()
+
+/** The typed pattern the current candidates were searched
+* for, and the spelling the engine searched it in (see
+* PoBoxEngine.lastSearchQuery): candidate patterns are in the
+* engine's spelling, so prefix comparisons use the latter. */
+private var candidatesTyped: String = ""
+private var candidatesCanon: String = ""
+/** Whether the current candidates come from an engine search
+* for [candidatesTyped] (false for the locally generated forms
+* of a very long input). */
+private var candidatesSearched: Boolean = false
 
 private var currentSurface = Surface.LETTERS
 
@@ -2498,7 +2512,12 @@ private fun possibleNextChars(): Set<Char>? {
 // Candidate patterns are dictionary readings (canonical
 // form), so the typed prefix is canonicalised before the
 // startsWith comparison, as in refreshCandidates.
-val prefix = PoBoxEngine.normalizePattern(effectivePattern())
+val typedPrefix = PoBoxEngine.normalizePattern(effectivePattern())
+// ... in the engine's spelling when the candidates on
+// display were searched for exactly this input ("si" was
+// searched as "shi": no reading starts with "si").
+val prefix = if (typedPrefix == candidatesTyped &&
+candidatesCanon.isNotEmpty()) candidatesCanon else typedPrefix
 // No pattern, no constraint: with an empty composing the
 // strip may be showing context candidates, but those
 // predict the next word, not the next keystroke - letting
@@ -2510,6 +2529,20 @@ for (dc in candidates) {
 val p = dc.pattern?: continue
 if (p.length > prefix.length && p.startsWith(prefix)) {
 next.add(p[prefix.length])
+}
+}
+// The comparison above is in the engine's spelling, which
+// is not what a kunrei-style typist presses next: after "s"
+// the readings continue with "h" (shi, sha), yet the keys
+// that lead there are i and y; after "t" the key u leads to
+// "tsu". Without this, those keys were dimmed or hidden.
+// The engine judges every letter key by where it leads.
+if (candidatesSearched && typedPrefix == candidatesTyped) {
+val mask = PoBoxEngine.nextKeys(typedPrefix)
+if (mask and PoBoxEngine.NEXT_KEYS_EVIDENCE != 0) {
+for (i in 0 until 26) {
+if (mask and (1 shl i) != 0) next.add('a' + i)
+}
 }
 }
 return if (next.isEmpty()) null else next
@@ -2812,16 +2845,30 @@ val perfMainT0 = System.nanoTime()
 // makes long input lag. Its generated forms (kana and the
 // raw pattern) are produced locally instead; they carry
 // no engine index and are committed without learning.
+// The spelling the candidate patterns are in: the engine
+// canonicalises the reading it searches ("sinbun" ->
+// "shinbun"), so coverage is measured against that.
+var canon = pattern
 val mainDc = if (pattern.length > MAX_ENGINE_PATTERN) {
 PoBoxEngine.generatedCandidates(pattern).map { (w, p) ->
 DisplayCandidate(w, pattern = p)
 }
 } else {
-PoBoxEngine.searchWithPatterns(pattern, prefixMode =!directMode)
-.mapIndexed { i, (w, p) ->
-DisplayCandidate(w, engineIndex = i, pattern = p)
+val found = PoBoxEngine.searchWithPatterns(
+pattern, prefixMode = !directMode
+)
+canon = PoBoxEngine.lastSearchQuery.ifEmpty { pattern }
+val tiers = PoBoxEngine.lastSearchTiers
+found.mapIndexed { i, (w, p) ->
+DisplayCandidate(
+w, engineIndex = i, pattern = p,
+typoTier = if (i < tiers.size) tiers[i].toInt() else 0
+)
 }
 }
+candidatesTyped = pattern
+candidatesCanon = canon
+candidatesSearched = pattern.length <= MAX_ENGINE_PATTERN
 perfMainMs = (System.nanoTime() - perfMainT0) / 1_000_000.0
 // Digit-only input is the numeric pad (postal codes): keep
 // the established presentation order there. Letter input is
@@ -2829,7 +2876,7 @@ perfMainMs = (System.nanoTime() - perfMainT0) / 1_000_000.0
 candidates = if (pattern.all { it.isDigit()}) {
 assembleInEngineOrder(mainDc, heads, pattern)
 } else {
-assembleRanked(mainDc, wholes, convLeads, heads, pattern)
+assembleRanked(mainDc, wholes, convLeads, heads, pattern, canon)
 }
 }
 renderCandidates()
@@ -2936,10 +2983,19 @@ main: List<DisplayCandidate>,
 wholes: List<DisplayCandidate>,
 convLeads: Boolean,
 partials: List<DisplayCandidate>,
-pattern: String
+pattern: String,
+canon: String = pattern
 ): List<DisplayCandidate> {
+// [pattern] is what was typed (the form variants are built
+// from it); [canon] is the spelling the engine searched in,
+// which is the spelling of every candidate pattern. Coverage
+// used to be measured against the typed pattern: for
+// "sinbun" every candidate (reading "shinbun") then covered
+// one character, so none counted as exact and all of them
+// were demoted to the very end of the list.
 val variants = formVariants(pattern)
-val variantSet = variants.toSet()
+// The engine's raw-pattern fallback is spelled canonically.
+val variantSet = variants.toSet() + canon
 val fallbacks = main.filter { it.word in variantSet}
 val dicts = main.filter { it.word !in variantSet}
 // Every group is appended through add(): a word already
@@ -2972,32 +3028,36 @@ return list
 // candidate lacks the shape, the result is a direct one
 // and patterns are true dictionary readings.
 val stemCoverage = HashMap<DisplayCandidate, Int>()
-val okuriganaScenario = dicts.all { it.pattern == pattern} &&
+val okuriganaScenario = dicts.all { it.pattern == canon} &&
 dicts.all { dc ->
-val cov = okuriganaStemCoverage(dc.word, pattern)
+val cov = okuriganaStemCoverage(dc.word, canon)
 if (cov != null) stemCoverage[dc] = cov
 cov != null
 }
 fun coverage(dc: DisplayCandidate): Int =
 if (okuriganaScenario) stemCoverage[dc]?: 0
-else commonPrefixLength(dc.pattern?: "", pattern)
+else commonPrefixLength(dc.pattern?: "", canon)
 fun demoted(dc: DisplayCandidate): Boolean =
-pattern.length >= 5 && coverage(dc) <= 2
-val exact = dicts.filter { !okuriganaScenario && coverage(it) == pattern.length}
-// A dictionary word written in kana is string-identical to
-// the hiragana fallback of its own reading (e.g. the word
-// ちゃうの for the pattern "chauno"), so it classifies as
-// a fallback above. When no dictionary candidate covers the
-// whole pattern, promote the candidate equal to the
-// pattern's hiragana form to the head: it is either that
-// dictionary word or the literal input, and both belong
-// first when nothing converts the pattern better. The one
-// exception is the okurigana scenario with a surviving
-// composite: the composite converts the whole pattern
-// (stem + kana tail), so it leads instead.
-val demotedGroup = dicts.filter { it !in exact && demoted(it)}
-val middle = dicts.filter { it !in exact && it !in demotedGroup}
-.sortedByDescending { coverage(it)}
+canon.length >= 5 && coverage(dc) <= 2
+val exact = dicts.filter { !okuriganaScenario && coverage(it) == canon.length}
+// Typo model: a rescue (a learned / plausible substitution
+// or a syllable transposition) differs from the input early
+// as often as late, so its prefix coverage says nothing:
+// "kotoro" -> ところ covers 0 characters and was demoted to
+// the end of the list, and the coverage sort below undid
+// the engine's plausibility order. With the model on, the
+// rescues keep the engine's order (tier, then cost) ahead of
+// the other approximate candidates and are never demoted.
+// The engine marks them (0x10 in the tier byte): it alone
+// knows a rescue made in the typed spelling ("rukue" ->
+// 机, reading "tsukue": r for t in "tukue").
+val typoOn = PoBoxEngine.isTypoModelOn() && !okuriganaScenario
+fun rescue(dc: DisplayCandidate): Boolean =
+typoOn && (dc.typoTier and PoBoxEngine.TIER_RESCUE) != 0
+val demotedGroup = dicts.filter { it !in exact && !rescue(it) && demoted(it)}
+val rest = dicts.filter { it !in exact && it !in demotedGroup}
+val middle = rest.filter { rescue(it)} +
+rest.filter { !rescue(it)}.sortedByDescending { coverage(it)}
 val promoted = if (exact.isEmpty() &&
 !(okuriganaScenario && middle.isNotEmpty()))
 fallbacks.firstOrNull { it.word == variants[0]} else null

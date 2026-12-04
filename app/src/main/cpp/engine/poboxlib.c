@@ -67,6 +67,11 @@ static void transpo_segment(struct PoBoxSearchContext *ctx, UCHAR *pat,
  * rank-pinned candidate is never a victim. */
 static int rank_is_learned(struct PoBoxSearchContext *ctx, int idx);
 
+/* Typo model: the typed-spelling substitution pass
+ * (kunrei-style input), defined in the typo section. */
+static void typed_sub_segment(struct PoBoxSearchContext *ctx, int exact_end);
+static int norm_normalize_partial(const unsigned char *in, unsigned char *out, int outcap);
+
 /* Most entries a writable (learning) dictionary keeps.  Every
  * selection adds up to two entries and nothing ever removed
  * one, so the dictionary - and with it the cost of every search,
@@ -1193,6 +1198,15 @@ struct PoBoxSearchContext {
 	 * at selection time; search patterns are at most
 	 * 100 bytes (search_impl's guard). */
 	char querybuf[128];
+	/* The input exactly as typed (lower-cased), before
+	 * normalization: "tuki" when querybuf holds "tsuki".
+	 * The typed-spelling typo pass and the selection hook
+	 * reason about the keys that were actually pressed.
+	 * Empty when the caller's input was not plain ASCII. */
+	char rawbuf[128];
+	/* Typed-spelling typo pass: tier + 1 forced on the
+	 * candidates it collects (0 = not running). */
+	int collect_fixed;
 	/* Typo model v1: index of the first
 	 * approximate/fallback-group candidate in the final
 	 * (ordered, truncated) list, or -1 when the last
@@ -1532,12 +1546,17 @@ pobox_set_typo_learn(POBOX_INT on)
 /* ---- epoch (IME input-session counter) ---- */
 
 static int typolearn_epoch = -1;
+/* 1 once the epoch was given from outside (environment
+ * variable or pobox_typo_set_epoch: the host harness); the
+ * table load then leaves it alone. */
+static int typolearn_epoch_explicit = 0;
 
 static unsigned int
 typolearn_epoch_now(void)
 {
 	if(typolearn_epoch < 0){
 		const char *e = getenv("POBOX_TYPO_EPOCH");
+		if(e) typolearn_epoch_explicit = 1;
 		typolearn_epoch = e ? atoi(e) : 0;
 		if(typolearn_epoch < 0) typolearn_epoch = 0;
 	}
@@ -1556,6 +1575,7 @@ void
 pobox_typo_set_epoch(int epoch)
 {
 	typolearn_epoch = epoch < 0 ? 0 : epoch;
+	typolearn_epoch_explicit = 1;
 }
 
 /* ---- persistence ---- */
@@ -1644,6 +1664,23 @@ typolearn_load(void)
 		if(e->typed == e->intended || e->count == 0) continue;
 		typolearn_n++;
 	}
+	/* Epoch numbers used to restart from 0 with every
+	 * process, while the table keeps the epochs of earlier
+	 * runs: after a restart "now" sat far below every stored
+	 * last_epoch, so the idle decay never fired (it needs
+	 * now > last_epoch + window) and a pair met again in the
+	 * epoch of the same number did not count as a new epoch.
+	 * Continue the count behind the newest stored epoch
+	 * instead, keeping the bumps this process already made. */
+	if(!typolearn_epoch_explicit){
+		unsigned int newest = 0;
+		int k;
+		for(k=0;k<typolearn_n;k++)
+			if(typolearn_table[k].last_epoch > newest)
+				newest = typolearn_table[k].last_epoch;
+		if(typolearn_n > 0 && newest < 0x3fffffffu)
+			typolearn_epoch = (int)typolearn_epoch_now() + (int)newest + 1;
+	}
 }
 
 static void
@@ -1669,8 +1706,16 @@ typolearn_save(void)
 	snprintf(tmpath,sizeof(tmpath),"%s.tmp",path);
 	f = fopen(tmpath,"wb");
 	if(f == NULL) return;
-	fwrite(buf,1,8 + 8 * (size_t)typolearn_n,f);
-	fclose(f);
+	{
+		size_t want = 8 + 8 * (size_t)typolearn_n;
+		size_t got = fwrite(buf,1,want,f);
+		/* A short write (disk full) must not replace the
+		 * good table. */
+		if(fclose(f) != 0 || got != want){
+			unlink(tmpath);
+			return;
+		}
+	}
 	rename(tmpath,path);
 }
 
@@ -1849,6 +1894,9 @@ typo_tier_v1(const UCHAR *query, const UCHAR *pat)
  * path the group starts at the exact segment's end,
  * ahead of which the context segment's candidates sit
  * as well. */
+static int typed_pair_of(PoBoxSearchContext *ctx, const UCHAR *pat,
+	int *typed, int *intended);
+
 static void
 typolearn_note_selection(PoBoxSearchContext *ctx, int selindex)
 {
@@ -1857,7 +1905,11 @@ typolearn_note_selection(PoBoxSearchContext *ctx, int selindex)
 	if(ctx->approx_start < 0 || selindex <= ctx->approx_start)
 		return;
 	if(ctx->candspat[selindex] == NULL) return;
-	if(!typo_pair_extract((const UCHAR*)ctx->querybuf,
+	/* The pair in the typed spelling first (the keys that
+	 * were pressed: x -> z for "xikan" / jikan), then the
+	 * canonical-spelling substitution. */
+	if(!typed_pair_of(ctx,ctx->candspat[selindex],&typed,&intended) &&
+	   !typo_pair_extract((const UCHAR*)ctx->querybuf,
 			      ctx->candspat[selindex],&typed,&intended))
 		return;
 	pobox_typo_learn_note(typed,intended);
@@ -2143,7 +2195,9 @@ addcand_ctx(PoBoxSearchContext *ctx, DicEntry *de)
 	 * everything else takes the strong tier when the
 	 * model is on - it is not a rescue - and 0 when the
 	 * model is off, when the tier is never consulted. */
-	if(typo_on() && ctx->collect_transpo)
+	if(typo_on() && ctx->collect_fixed > 0)
+		ctx->candpen[ctx->ncands] = ctx->collect_fixed - 1;
+	else if(typo_on() && ctx->collect_transpo)
 		ctx->candpen[ctx->ncands] = TYPO_TIER_TRANSPO;
 	else if(typo_on() && ctx->collect_approx && ctx->querypat)
 		ctx->candpen[ctx->ncands] =
@@ -2756,6 +2810,13 @@ okurigana_add(PoBoxSearchContext *ctx, Dict *dict, int idx, UCHAR *pat, UCHAR *k
  * in the normalization section below. */
 #define TYPO_RKN		240
 
+/* The normalizer's first-byte index of rktable (defined in
+ * the normalization section below). */
+static short norm_rk_row[TYPO_RKN];
+static short norm_rk_first[257];
+static unsigned char norm_rk_len[TYPO_RKN];
+static void norm_rk_index(void);
+
 static int transpo_flag = -1;
 
 static int
@@ -2816,11 +2877,14 @@ typo_split_morae(const UCHAR *in, int inlen, int *bounds, int maxmorae)
 			/* else: na-row, the table below decides */
 		}
 		if(adv == 0){
-			int k, bestlen = 0;
-			for(k=0;k<TYPO_RKN;k++){
+			int k, j, bestlen = 0;
+			/* perf: only the rows starting with c (the
+			 * normalizer's own index). */
+			norm_rk_index();
+			for(j=norm_rk_first[c & 0xff];j<norm_rk_first[(c & 0xff)+1];j++){
 				int L;
-				if(rktable[k].roma[0] != c) continue;
-				L = strlen((char*)rktable[k].roma);
+				k = norm_rk_row[j];
+				L = norm_rk_len[k];
 				if(L > bestlen && L <= inlen - i &&
 				   memcmp((char*)in + i,(char*)rktable[k].roma,L) == 0)
 					bestlen = L;
@@ -2973,6 +3037,297 @@ transpo_segment(PoBoxSearchContext *ctx, UCHAR *pat, int exact_end)
 	transpo_scan_variants(ctx,pat,bounds,nmora,ctx->exact);
 }
 
+/////////////////////////////////////////////////////////////////
+//
+//	Typo model: substitutions in the typed spelling.
+//
+//	The approximate scan and typo_tier work on the canonical
+//	(hepburn) query.  For someone who types kunrei-style
+//	("tu" for tsu, "si" for shi) one wrong key is then no
+//	longer one substitution: "tuki" for "suki" compares
+//	"tsuki" with "suki", "hune" for "yune" compares "fune"
+//	with "yune".  Such rescues were either missing or graded
+//	implausible, and their pair was never learned.
+//
+//	This pass substitutes in the spelling that was typed:
+//	for each position and each plausible intended letter
+//	(learned pair, strong, weak) it canonicalizes the
+//	corrected input; when the result is NOT what the ordinary
+//	approximate scan already covers (the same canonical
+//	string, or one substitution away from it), it looks the
+//	corrected reading up exactly as the main search would and
+//	grades what it finds by the pair's tier.  A candidate the
+//	approximate scan had already collected at a worse tier is
+//	upgraded.
+//
+//	It runs only for a kunrei-style typist: once an input
+//	with a kunrei spelling has been seen in this process
+//	(sticky), or always / never with POBOX_TYPO_KUNREI=1 / 0
+//	(pobox_set_typo_kunrei).  A hepburn typist's lists are
+//	untouched.  Skipped when the exact group alone fills the
+//	visible window - nothing approximate would show.
+//
+/////////////////////////////////////////////////////////////////
+
+#define TYPO_TYPED_MAXVAR	6	/* corrected readings looked up */
+#define TYPO_TYPED_MAXLEN	24	/* longest input considered */
+#define TYPO_TYPED_MERGE	MAXCANDS	/* candidates taken per reading */
+
+static int typed_flag = -1;		/* 0 off, 1 always, 2 auto */
+static int typed_kunrei_seen = 0;
+
+static int
+typed_mode(void)
+{
+	if(typed_flag < 0){
+		const char *e = getenv("POBOX_TYPO_KUNREI");
+		typed_flag = (e == NULL) ? 2 : (strcmp(e,"0") == 0 ? 0 :
+			(strcmp(e,"1") == 0 ? 1 : 2));
+	}
+	return typed_flag;
+}
+
+void
+pobox_set_typo_kunrei(POBOX_INT mode)
+{
+	typed_flag = (mode == 0 ? 0 : (mode == 1 ? 1 : 2));
+}
+
+/* 1 when raw (lower-case) holds a spelling only a
+ * kunrei-style typist produces. */
+static int
+typed_has_kunrei(const char *raw)
+{
+	static const char *const dig[] = {
+		"si","ti","tu","hu","zi","sy","ty","zy", NULL
+	};
+	int i;
+	for(i=0;dig[i];i++) if(strstr(raw,dig[i]) != NULL) return 1;
+	return 0;
+}
+
+/* Record the input as typed for the search about to run
+ * (see rawbuf), and notice a kunrei-style typist. */
+static void
+typed_note_raw(struct PoBoxSearchContext *ctx, const UCHAR *pat,
+	const UCHAR *canon)
+{
+	int i, len;
+	ctx->rawbuf[0] = '\0';
+	if(pat == NULL) return;
+	len = strlen((const char*)pat);
+	if(len < 1 || len >= (int)sizeof(ctx->rawbuf)) return;
+	for(i=0;i<len;i++){
+		int c = pat[i];
+		if(c & 0x80) return;
+		ctx->rawbuf[i] = (c >= 'A' && c <= 'Z') ? c - 'A' + 'a' : c;
+	}
+	ctx->rawbuf[len] = '\0';
+	if(canon != NULL && strcmp(ctx->rawbuf,(const char*)canon) != 0 &&
+	   typed_has_kunrei(ctx->rawbuf))
+		typed_kunrei_seen = 1;
+}
+
+/* The canonical form a corrected input would be searched
+ * with (complete or cut inside a mora); 0 when it does not
+ * parse at all. */
+static int
+typed_canon(const UCHAR *in, UCHAR *out, int outcap)
+{
+	int L;
+	if(norm_normalize_uncached(in,out,outcap)) return 1;
+	if(norm_normalize_partial(in,out,outcap)) return 1;
+	/* A partial reading that is its own canonical form. */
+	L = strlen((const char*)in);
+	if(L >= outcap) return 0;
+	{
+		UCHAR probe[TYPO_TYPED_MAXLEN + 4], tmp[256];
+		int c = in[L-1];
+		if(L > TYPO_TYPED_MAXLEN || strchr("aiueo",c) != NULL) return 0;
+		/* Accept it only when some vowel completes it. */
+		memcpy(probe,in,L);
+		probe[L+1] = '\0';
+		for(c=0;c<5;c++){
+			probe[L] = "aiueo"[c];
+			if(norm_normalize_uncached(probe,tmp,sizeof(tmp))) break;
+		}
+		if(c == 5) return 0;
+	}
+	memcpy(out,in,L + 1);
+	return 1;
+}
+
+/* 1 when the ordinary approximate scan already covers
+ * the corrected reading and grades it by the same pair:
+ * the same string as the query, or one substitution away
+ * from it with the very letters that were exchanged (for
+ * "xikan" corrected to "zikan" the canonical strings
+ * "xikan" / "jikan" are one substitution apart, but that
+ * substitution reads x -> j, not the typed pair x -> z). */
+static int
+typed_covered(const char *canon, const char *query, int typed, int intended)
+{
+	int i, d = 0, at = -1;
+	if(strlen(canon) != strlen(query)) return 0;
+	for(i=0;canon[i];i++) if(canon[i] != query[i]){ d++; at = i; }
+	if(d == 0) return 1;
+	return d == 1 && query[at] == typed && canon[at] == intended;
+}
+
+typedef struct {
+	int tier;		/* TYPO_TIER_* of the pair */
+	int typed, intended;
+	UCHAR canon[2 * TYPO_TYPED_MAXLEN + 32];
+} TypedVar;
+
+/* The corrected readings of the typed input, best tier
+ * first, at most max of them; returns their number. */
+static int
+typed_variants(const char *raw, const char *query, TypedVar *v, int max)
+{
+	int len = strlen(raw), i, c, n = 0, tier;
+	UCHAR buf[TYPO_TYPED_MAXLEN + 2];
+	UCHAR canon[2 * TYPO_TYPED_MAXLEN + 32];
+
+	if(len < 2 || len > TYPO_TYPED_MAXLEN) return 0;
+	if(typolearn_on()) typolearn_load();
+	for(tier=TYPO_TIER_LEARNED;tier<=TYPO_TIER_WEAK && n < max;tier++){
+		for(i=0;i<len && n < max;i++){
+			int t = (unsigned char)raw[i];
+			if(t < 'a' || t > 'z') continue;
+			for(c='a';c<='z' && n < max;c++){
+				int g, k, pt;
+				if(c == t) continue;
+				g = typo_pair_grade(t,c);
+				if(typolearn_on() && typolearn_promoted(t,c))
+					pt = TYPO_TIER_LEARNED;
+				else if(g == 2) pt = TYPO_TIER_STRONG;
+				else if(g == 1) pt = TYPO_TIER_WEAK;
+				else continue;
+				if(pt != tier) continue;
+				memcpy(buf,raw,len + 1);
+				buf[i] = c;
+				if(!typed_canon(buf,canon,sizeof(canon))) continue;
+				if(typed_covered((const char*)canon,query,t,c)) continue;
+				for(k=0;k<n;k++)
+					if(strcmp((const char*)v[k].canon,
+					    (const char*)canon) == 0) break;
+				if(k < n) continue;
+				v[n].tier = pt;
+				v[n].typed = t;
+				v[n].intended = c;
+				strcpy((char*)v[n].canon,(const char*)canon);
+				n++;
+			}
+		}
+	}
+	return n;
+}
+
+static void
+typed_sub_segment(PoBoxSearchContext *ctx, int exact_end)
+{
+	TypedVar var[TYPO_TYPED_MAXVAR];
+	int nvar, vi, dicno;
+	UCHAR searchpat[2 * TYPO_TYPED_MAXLEN + 40];
+
+	if(!typo_on() || ctx->rawbuf[0] == '\0') return;
+	if(typed_mode() == 0) return;
+	if(typed_mode() == 2 && !typed_kunrei_seen) return;
+	if(exact_end >= MAXCANDS) return;	/* nothing would show */
+	nvar = typed_variants(ctx->rawbuf,ctx->querybuf,var,TYPO_TYPED_MAXVAR);
+	for(vi=0;vi<nvar;vi++){
+		PoBoxSearchContext *scratch = pobox_searchctx_new();
+		int i, taken = 0;
+		if(scratch == NULL) return;
+		sprintf((char*)searchpat,"%s%s",var[vi].canon,ctx->exact ? "" : " ");
+		for(dicno=0;dicno<ndictionaries &&
+		    scratch->ncands < POBOX_COLLECT_MAX;dicno++){
+			Dict *dict = &(dictionaries[dicno]);
+			if(dict->poboxdict->type != POBOXDICT_STANDARD) continue;
+			scan_segment(scratch,dict,searchpat,0,SEG_WORD,0);
+		}
+		for(i=0;i<scratch->ncands && taken < TYPO_TYPED_MERGE;i++){
+			DicEntry de;
+			int j;
+			for(j=0;j<ctx->ncands;j++)
+				if(strcmp((const char*)ctx->cands[j],
+				    (const char*)scratch->cands[i]) == 0)
+					break;
+			if(j < ctx->ncands){
+				/* Already collected: a rescue the
+				 * approximate scan graded worse takes
+				 * the pair's tier. */
+				if(j >= exact_end && ctx->candpen[j] > var[vi].tier){
+					UCHAR *np = (UCHAR*)strdup((const char*)scratch->candspat[i]);
+					ctx->candpen[j] = var[vi].tier;
+					/* ... and the reading it was
+					 * rescued under (the word is
+					 * learned under its pattern). */
+					if(np != NULL){
+#ifndef USEGC
+						free(ctx->candspat[j]);
+#endif
+						ctx->candspat[j] = np;
+					}
+				}
+				continue;
+			}
+			if(ctx->ncands >= POBOX_COLLECT_MAX &&
+			   !transpo_evict_one(ctx,exact_end))
+				break;	/* no room, no victim */
+			de.pat = (char*)scratch->candspat[i];
+			de.word = (char*)scratch->cands[i];
+			de.context = NULL;
+			ctx->collect_fixed = var[vi].tier + 1;
+			addcand_ctx(ctx,&de);
+			ctx->collect_fixed = 0;
+			taken++;
+		}
+		pobox_searchctx_free(scratch);
+	}
+}
+
+/* 1 when the typed-spelling pass applies to this search. */
+static int
+typed_active(PoBoxSearchContext *ctx)
+{
+	if(ctx->rawbuf[0] == '\0' || typed_mode() == 0) return 0;
+	return typed_mode() == 1 || typed_kunrei_seen;
+}
+
+/* 1 when the pattern pat is an answer to the corrected
+ * reading v (what the pass looked up for it). */
+static int
+typed_answers(PoBoxSearchContext *ctx, const UCHAR *pat, const TypedVar *v)
+{
+	int L = strlen((const char*)v->canon);
+	return ctx->exact
+		? strcmp((const char*)pat,(const char*)v->canon) == 0
+		: strncmp((const char*)pat,(const char*)v->canon,L) == 0;
+}
+
+/* Selection hook support: the pair (typed -> intended) of
+ * a candidate this pass rescued, i.e. the first corrected
+ * reading its pattern answers.  0 when there is none. */
+static int
+typed_pair_of(PoBoxSearchContext *ctx, const UCHAR *pat,
+	int *typed, int *intended)
+{
+	TypedVar var[TYPO_TYPED_MAXVAR];
+	int nvar, vi;
+	if(!typed_active(ctx)) return 0;
+	nvar = typed_variants(ctx->rawbuf,ctx->querybuf,var,TYPO_TYPED_MAXVAR);
+	for(vi=0;vi<nvar;vi++){
+		if(typed_answers(ctx,pat,&var[vi])){
+			*typed = var[vi].typed;
+			*intended = var[vi].intended;
+			return 1;
+		}
+	}
+	return 0;
+}
+
 // The okurigana scan segment (no asearch; see search_impl).
 static void
 okurigana_segment(PoBoxSearchContext *ctx, Dict *dict, UCHAR *pat,
@@ -3033,6 +3388,7 @@ search_impl(PoBoxSearchContext *ctx, UCHAR *pat)
 	ctx->approx_start = -1;
 	ctx->collect_approx = 0;
 	ctx->collect_transpo = 0;
+	ctx->collect_fixed = 0;
 
 	/* pblex ranking: indices of candidates the context
 	 * (tsunagari) segment adds; rank_candidates pins them. */
@@ -3171,6 +3527,13 @@ search_impl(PoBoxSearchContext *ctx, UCHAR *pat)
 	 * section).  The pass checks its own switches; when
 	 * neither trigger holds, a healthy result list
 	 * costs two comparisons. */
+	/* Typo model: substitutions that only show in the
+	 * spelling that was typed (tuki for suki: "tsuki" and
+	 * "suki" are not one substitution apart).  Before the
+	 * transposition fallback, whose trigger counts what the
+	 * search has collected. */
+	if(!kanjipat) typed_sub_segment(ctx,exact_end);
+
 	if(!kanjipat && (ctx->ncands < TYPO_TRANSPO_TRIGGER ||
 	    ctx->ncands - exact_end >= MAXCANDS))
 		transpo_segment(ctx,pat,exact_end);
@@ -4240,18 +4603,130 @@ pobox_normalize_reading(const unsigned char *in, unsigned char *out, int outcap)
 	return 1;
 }
 
+/* Canonical form of a reading that ends in the middle of a
+ * mora ("sinb", "syas", "zyouh").  Such input does not parse,
+ * so it used to be searched as typed - and found nothing,
+ * because the dictionary patterns are canonical ("shinb..."):
+ * a kunrei-style typist lost the whole candidate list on
+ * every consonant keystroke and got it back on the vowel.
+ *
+ * The normalizer itself is the oracle: complete the input
+ * with each vowel, normalize, drop the vowel again, and keep
+ * what all completions agree on ("sya/syu/syo" -> "sh").
+ * When they disagree about the tail ("ta/chi/tsu"), the tail
+ * stays as typed behind the canonical head ("sit" -> "shit").
+ * Returns 0 - search as typed, the historical behaviour -
+ * when nothing parses or the result is the input itself. */
+static int
+norm_normalize_partial(const UCHAR *in, UCHAR *out, int outcap)
+{
+	static const char vowels[] = "aiueo";
+	UCHAR probe[NORM_MAXIN + 2];
+	UCHAR res[2 * NORM_MAXIN + 64];
+	UCHAR lcp[2 * NORM_MAXIN + 64];
+	UCHAR head[2 * NORM_MAXIN + 64];
+	int inlen, i, k, v, nok = 0, hl = -1, tail = 0, L;
+
+	if(in == NULL) return 0;
+	inlen = strlen((const char*)in);
+	if(inlen < 1 || inlen + 1 > NORM_MAXIN) return 0;
+	for(i=0;i<inlen;i++){
+		int c = in[i];
+		if(c & 0x80) return 0;
+	}
+	{
+		int c = in[inlen-1];
+		if(c >= 'A' && c <= 'Z') c += 'a' - 'A';
+		if(c < 'a' || c > 'z' || strchr(vowels,c) != NULL) return 0;
+	}
+	/* The longest head that parses, at most three trailing
+	 * consonants cut off. */
+	for(k=1;k<=3 && k<=inlen;k++){
+		int c = in[inlen-k];
+		if(c >= 'A' && c <= 'Z') c += 'a' - 'A';
+		if(c < 'a' || c > 'z' || strchr(vowels,c) != NULL) break;
+		if(k == inlen){
+			head[0] = '\0'; hl = 0; tail = k;
+			break;
+		}
+		memcpy(probe,in,inlen - k);
+		probe[inlen - k] = '\0';
+		if(norm_normalize_uncached(probe,head,sizeof(head))){
+			hl = strlen((const char*)head); tail = k;
+			break;
+		}
+	}
+	if(hl < 0) return 0;
+	/* x / l open a small kana ("la" is "xa"), but they also
+	 * start plain alphabetic readings (linux): leave a tail
+	 * that holds one as typed. */
+	for(i=inlen-tail;i<inlen;i++){
+		int c = in[i];
+		if(c == 'l' || c == 'x' || c == 'L' || c == 'X') return 0;
+	}
+	/* What every vowel completion agrees on. */
+	memcpy(probe,in,inlen);
+	probe[inlen+1] = '\0';
+	lcp[0] = '\0';
+	for(v=0;vowels[v];v++){
+		int n;
+		/* A completion in which the last consonant itself
+		 * vanishes ("wu" reads as "u") says nothing about the
+		 * tail and would erase a typed character from the
+		 * agreement ("nikkw" -> "nikk"): skip it. */
+		{
+			UCHAR mora[3], mc[16];
+			mora[0] = in[inlen-1]; mora[1] = vowels[v]; mora[2] = '\0';
+			if(norm_normalize_uncached(mora,mc,sizeof(mc)) &&
+			   strchr(vowels,mc[0]) != NULL)
+				continue;
+		}
+		probe[inlen] = vowels[v];
+		if(!norm_normalize_uncached(probe,res,sizeof(res))) continue;
+		n = strlen((const char*)res);
+		if(n < 1 || res[n-1] != (UCHAR)vowels[v]) continue;
+		res[n-1] = '\0';
+		if(nok++ == 0) strcpy((char*)lcp,(const char*)res);
+		else {
+			for(i=0;lcp[i] && lcp[i] == res[i];i++);
+			lcp[i] = '\0';
+		}
+	}
+	if(nok > 0 && (int)strlen((const char*)lcp) > hl){
+		L = strlen((const char*)lcp);
+		if(L >= outcap) return 0;
+		memcpy(out,lcp,L + 1);
+	}
+	else {
+		if(hl + tail >= outcap) return 0;
+		memcpy(out,head,hl);
+		for(i=0;i<tail;i++){
+			int c = in[inlen - tail + i];
+			if(c >= 'A' && c <= 'Z') c += 'a' - 'A';
+			out[hl + i] = c;
+		}
+		out[hl + tail] = '\0';
+	}
+	return strcmp((const char*)out,(const char*)in) != 0;
+}
+
 //
 //	Word search (legacy entry point: default context, sequential)
 //
 POBOX_INT pobox_search(UCHAR *pat)
 {
 	/* Normalization: search with the canonical form
-	 * when the input parses completely; on failure keep the
-	 * original (historical behaviour for partial input). */
+	 * when the input parses completely; an input that ends
+	 * inside a mora takes the canonical form of what it has
+	 * (norm_normalize_partial); otherwise keep the original. */
 	UCHAR canon[1024];
 	if(pat != NULL && norm_on() &&
-	   pobox_normalize_reading(pat,canon,sizeof(canon)))
+	   (pobox_normalize_reading(pat,canon,sizeof(canon)) ||
+	    norm_normalize_partial(pat,canon,sizeof(canon)))){
+		typed_note_raw(&default_ctx,pat,canon);
 		return search_impl(&default_ctx,canon);
+	}
+	typed_note_raw(&default_ctx,pat,NULL);
 	return search_impl(&default_ctx,pat);
 }
 
@@ -4260,8 +4735,12 @@ POBOX_INT pobox_search_ctx(PoBoxSearchContext *ctx, UCHAR *pat)
 	UCHAR canon[1024];
 	if(ctx == NULL) return 0;
 	if(pat != NULL && norm_on() &&
-	   pobox_normalize_reading(pat,canon,sizeof(canon)))
+	   (pobox_normalize_reading(pat,canon,sizeof(canon)) ||
+	    norm_normalize_partial(pat,canon,sizeof(canon)))){
+		typed_note_raw(ctx,pat,canon);
 		return search_impl(ctx,canon);
+	}
+	typed_note_raw(ctx,pat,NULL);
 	return search_impl(ctx,pat);
 }
 
@@ -4309,6 +4788,131 @@ void pobox_searchctx_context(PoBoxSearchContext *ctx, UCHAR *c, POBOX_INT contex
 void pobox_select(POBOX_INT selindex)
 {
 	pobox_searchctx_select(&default_ctx,selindex);
+}
+
+/* The pattern the last search actually ran with: the
+ * canonical form of the caller's input when normalization
+ * applied.  Candidate patterns are in this spelling, so a
+ * caller comparing them with what was typed ("sinbun" against
+ * "shinbun") must compare with this instead. */
+const UCHAR *pobox_lastquery(void)
+{
+	return (const UCHAR*)default_ctx.querybuf;
+}
+
+/* Assist keyboards: which letter keys can come next after
+ * the input typed (as typed, e.g. "s" or "ty"), judged from
+ * the candidates of the last search - which must be the
+ * search for that very input.  Bit (c - 'a') is set when key
+ * c is possible; bit 30 is set when at least one key was
+ * confirmed by a candidate (without it the list says
+ * nothing and the caller should not restrict the keys).
+ *
+ * The candidates' readings are canonical, so each key is
+ * judged by the canonical form of typed + key: after "s" the
+ * key y leads to "sh", after "t" the key u to "tsu".  When
+ * that form leaves the searched prefix altogether (t + i =
+ * "chi", h + u = "fu", z + y = "j") the list cannot know, and
+ * the key stays possible. */
+unsigned int pobox_nextkeys(const UCHAR *typed)
+{
+	PoBoxSearchContext *ctx = &default_ctx;
+	UCHAR buf[128], canon[1024];
+	const char *q = ctx->querybuf;
+	unsigned int mask = 0;
+	int len, ql, c, i, evidence = 0;
+
+	if(typed == NULL) return 0;
+	len = strlen((const char*)typed);
+	if(len < 1 || len > 100) return 0;
+	for(i=0;i<len;i++){
+		int t = typed[i];
+		if(t & 0x80) return 0;
+		buf[i] = (t >= 'A' && t <= 'Z') ? t - 'A' + 'a' : t;
+	}
+	buf[len+1] = '\0';
+	ql = strlen(q);
+	for(c='a';c<='z';c++){
+		const char *k;
+		int kl;
+		buf[len] = c;
+		if(norm_on() &&
+		   (norm_normalize_uncached(buf,canon,sizeof(canon)) ||
+		    norm_normalize_partial(buf,canon,sizeof(canon))))
+			k = (const char*)canon;
+		else {
+			/* Does not parse: the searched (canonical)
+			 * prefix plus the key, as it would be
+			 * searched. */
+			int n = ql < 100 ? ql : 100;
+			memcpy(canon,q,n);
+			canon[n] = c;
+			canon[n+1] = '\0';
+			k = (const char*)canon;
+		}
+		kl = strlen(k);
+		if(kl < ql || strncmp(k,q,ql) != 0){
+			mask |= 1u << (c - 'a');
+			continue;
+		}
+		for(i=0;i<ctx->ncands;i++){
+			const char *p = (const char*)ctx->candspat[i];
+			if(p != NULL && strncmp(p,k,kl) == 0){
+				mask |= 1u << (c - 'a');
+				evidence = 1;
+				break;
+			}
+		}
+	}
+	if(evidence) mask |= 1u << 30;
+	return mask;
+}
+
+/* Typo tier (TYPO_TIER_* numbering: 0 learned, 1 strong /
+ * not a rescue, 2 weak, 3 transposition, 4 implausible) of
+ * the candidates [first, first+n) of the last search, in the
+ * low four bits; 0 for every candidate while the typo model
+ * is off.  POBOX_TIER_RESCUE (0x10) is added for a candidate
+ * of the approximate group that is a plausible typo rescue:
+ * a learned / weak / transposition tier, or a strong tier
+ * backed by a single substitution in the canonical or in
+ * the typed spelling.  (The strong tier alone does not tell:
+ * every non-rescue carries it too.)  A caller that ranks by
+ * how much of the input a reading covers must exempt these.
+ * Returns the number written. */
+POBOX_INT pobox_getcandtiers(unsigned char *tiers, POBOX_INT first, POBOX_INT n)
+{
+	PoBoxSearchContext *ctx = &default_ctx;
+	TypedVar var[TYPO_TYPED_MAXVAR];
+	int i, nvar = -1;
+	if(tiers == NULL || first < 0) return 0;
+	for(i=0;i<n && first+i < ctx->ncands;i++){
+		int idx = first + i;
+		int tier = ctx->candpen[idx], rescue = 0;
+		const UCHAR *pat = ctx->candspat[idx];
+		if(typo_on() && ctx->approx_start >= 0 &&
+		   idx >= ctx->approx_start && pat != NULL){
+			int t, c;
+			if(tier == TYPO_TIER_LEARNED || tier == TYPO_TIER_WEAK ||
+			   tier == TYPO_TIER_TRANSPO)
+				rescue = 1;
+			else if(tier == TYPO_TIER_STRONG){
+				if(typo_pair_extract((const UCHAR*)ctx->querybuf,pat,&t,&c))
+					rescue = 1;
+				else {
+					int vi;
+					if(nvar < 0)
+						nvar = typed_active(ctx) ? typed_variants(
+							ctx->rawbuf,ctx->querybuf,var,
+							TYPO_TYPED_MAXVAR) : 0;
+					for(vi=0;vi<nvar && !rescue;vi++)
+						rescue = typed_answers(ctx,pat,&var[vi]);
+				}
+			}
+		}
+		tiers[i] = (unsigned char)((tier & 0x0f) | (rescue ? 0x10 : 0));
+	}
+	return i;
 }
 
 // Specify the selected word / learning processing.
