@@ -218,3 +218,13 @@ kun002	kunrei_partial	search	zyouh		fix120: zyouh must be searched as jouh and s
 kun003	kunrei_partial	search	tyuug		fix120: tyuug must be searched as chuug and surface chuugoku / chuugaku.
 kun004	kunrei_partial	search	syas		fix120: the unfinished mora itself is canonicalised when every vowel completion agrees (sya/syu/syo -> sh): syas must be searched as shas and surface shashin.
 kun005	kunrei_partial	search	kat		fix120 control: a hepburn-style partial reading is its own canonical form; kat must return the same list as before fix120.
+mob001	legacy_rank	search	baiosuta-		Motherboard makers layer: BIOSTAR was entirely absent before this layer (Kammy 2026-12-04: it is the board in his current PC); baiosuta- must surface BIOSTAR and its katakana name near the top.
+mob002	legacy_rank	search	i-vi-ji-e-		Motherboard makers layer: EVGA was entirely absent before this layer; i-vi-ji-e- must surface EVGA and its katakana name.
+msp001	motorsport	search	ferusutappen		fix122: F1 champion / current grid. ferusutappen must surface fesutappen (Verstappen).
+msp002	motorsport	search	tsunodayuuki		fix122: Japanese F1 driver. tsunodayuuki must surface Tsunoda Yuki (kanji).
+msp003	motorsport	search	bottasu		fix122: 2026 Cadillac driver. bottasu must surface Bottas.
+msp004	motorsport	search	ro-bu		fix122: WRC champion. ro-bu must surface Loeb.
+msp005	motorsport	search	ojie		fix122: WRC champion. ojie must surface Ogier.
+msp006	motorsport	search	katsutatakamoto		fix122: WRC current Rally1 Japanese driver. katsutatakamoto must surface Katsuta Takamoto (kanji).
+msp007	motorsport	search	tsuboishou		fix122: SUPER GT GT500 2025 champion. tsuboishou must surface Tsuboi Sho (kanji).
+msp008	motorsport	search	emusupo-tsu		fix122: WRC team / operating company. emusupo-tsu must surface M-Sport.
