@@ -208,3 +208,8 @@ brw003	legacy_rank	search	faiafokkusu		Firefox had only the English surface befo
 brw004	legacy_rank	search	kakuchoukinou		Extensions (kakuchoukinou) were entirely absent before fix117 (browser layer); the concept term must surface.
 brw005	legacy_rank	search	webukitto		WebKit was entirely absent before fix117 (browser layer); webukitto must surface WebKit and its katakana name.
 brw006	legacy_rank	search	vivarudi		Vivaldi was entirely absent before fix117 (browser layer); vivarudi must surface Vivaldi and its katakana name.
+sml001	smallkana_l	search	ltu		fix119: small tsu via the l prefix. Before fix119 rktable had no ltu row, so the normalizer parse failed and ltu returned only approximate-pass noise (with the approx switch off, nothing); ltu must now return the exact canonical list with the small tsu at #1, identical to the xtu list.
+sml002	smallkana_l	search	ltsu		fix119: full l spelling of the small tsu. Before fix119 ltsu failed to parse and surfaced itsu-family noise; it must now return the same canonical list as ltu.
+sml003	smallkana_l	search	ltuka		fix119: word-internal ltu. Before fix119 ltuka returned 4 junk candidates (literal ltuka surfaces); it must now return the canonical kk- list identical to xtuka, small-tsu compounds at the top.
+sml004	smallkana_l	search	la		fix119: l small-a. The la row existed in rktable, so la already parsed to the small-a canonical (list byte-identical to xa, premise-checked in fix119); this row pins that behaviour.
+sml005	smallkana_l	search	lya		fix119: l small-ya. lya already parsed to the small-ya canonical (list byte-identical to xya, premise-checked in fix119) and surfaces the kya-family; this row pins that behaviour.
