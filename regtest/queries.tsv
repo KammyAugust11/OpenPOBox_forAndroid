@@ -249,3 +249,13 @@ hst011	legacy_rank	search	hettsuna-		fix124 VPS layer: hettsuna- must surface He
 hst012	legacy_rank	search	o-buieichikuraudo		fix124 VPS layer: o-buieichikuraudo must surface OVHcloud (Kammy 2026-12-04).
 hst013	legacy_rank	search	appukuraudo		fix124 VPS layer: appukuraudo must surface UpCloud and its katakana name (Kammy 2026-12-04).
 hst014	legacy_rank	search	kamatera		fix124 VPS layer: kamatera must surface Kamatera and its katakana name (Kammy 2026-12-04).
+msp009	motorsport	search	tomi-makinen		fix125: WRC champion. tomi-makinen must surface Makinen (standard rendering Tomi Makinen, fix122 had tonmi only).
+msp010	motorsport	search	kenburokku		fix125: rally/gymkhana notable. kenburokku must surface Ken Block.
+msp011	motorsport	search	baruteri		fix125: given-name-only entry. baruteri must surface Baruteri (Bottas given name).
+msp012	motorsport	search	kankunen		fix125: reading fix (was kankkunen). kankunen must surface Kankkunen.
+msp013	motorsport	search	guronhorumu		fix125: reading fix (was guro-nhorumu). guronhorumu must surface Gronholm.
+msp014	motorsport	search	serujioperesu		fix125: typed-reading alias. serujioperesu must surface Perez.
+msp015	motorsport	search	mazepin		fix125: recent notable. mazepin must surface Mazepin.
+msp016	motorsport	search	sherubi-		fix125: driver-constructor. sherubi- must surface Shelby.
+msp017	motorsport	search	rondenisu		fix125: team principal. rondenisu must surface Ron Dennis.
+msp018	motorsport	search	betteru		fix125: standard rendering addition. betteru must surface Bettel (Vettel).
