@@ -1003,6 +1003,13 @@ Surface.SYMBOLS -> symbolsView?: buildSymbolsKeyboard().also { symbolsView = it}
 Surface.KAOMOJI -> error("unreachable: handled above")
 }
 keyboardContainer.removeAllViews()
+// POBOX-LANDSCAPE-01: the surface views are cached across
+// input-view generations. After a configuration change this
+// container is a fresh one while the cached view is still
+// parented to the discarded container, and addView then
+// throws "The specified child already has a parent". Detach
+// first - the same idiom as the candidate chip pool.
+(view.parent as? ViewGroup)?.removeView(view)
 keyboardContainer.addView(view)
 }
 
