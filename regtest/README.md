@@ -106,6 +106,19 @@ script's learning runs set `POBOX_TYPO_MODEL=1` explicitly;
 its main-suite run does not (it verifies the shipped
 default).
 
+Solo-process gates (fix127): `sh regtest/typo_solo_gates.sh`
+runs the rigau probe and a kotoro control each in a fresh
+regtest_bin process with a single query row. This exists
+because `queries_typo.tsv` runs all rows in one process and
+ktypo001 (tukue) primes the engine's sticky
+`typed_kunrei_seen` flag, so the ktypo rows cannot catch a
+typed-spelling pass that never activates for a hepburn
+typist — the failure mode behind the rigau device report.
+The script's ON runs set `POBOX_TYPO_KUNREI=1` to mirror
+the Android wiring (the settings switch sets kunrei mode 1
+while the model is on). CI runs this script in the
+regression-harness job.
+
 Typo model v2 (research edition, docs/typo-model-v2.md) adds
 the `typo_transpo` rows in `queries_typo.tsv` (typo051 and
 transpo001–004: two long-tail rescues, a no-change control,

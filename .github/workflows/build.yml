@@ -31,6 +31,13 @@ jobs:
           --queries regtest/queries.tsv
           --mode run --out /tmp/regtest-run.json --timing warn
 
+      # fix127: fresh-process typo gates. queries_typo.tsv runs
+      # all rows in one process and its ktypo001 row primes the
+      # engine's kunrei flag, which masked the rigau defect;
+      # these gates run each probe solo (see the script header).
+      - name: Run typo solo gates
+        run: sh regtest/typo_solo_gates.sh
+
   build:
     runs-on: ubuntu-latest
     steps:
