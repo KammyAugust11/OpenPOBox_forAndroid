@@ -385,6 +385,22 @@ JNIEXPORT void JNICALL
 Java_net_pitecan_poboxime_PoBoxEngine_nativeSetTypoModel(JNIEnv *env, jobject thiz,
                                                          jboolean on) {
     pobox_set_typo_model(on ? 1 : 0);
+    /* fix127: while the personal typo model is on, run the
+     * typed-spelling substitution pass ALWAYS (kunrei mode 1),
+     * not in automatic mode (2).  Automatic gates the pass on a
+     * kunrei-style spelling having been typed earlier in this
+     * process (the sticky typed_kunrei_seen flag); a hepburn
+     * typist never produces one, so typed rescues never fired
+     * on device at all (e.g. rigau -> chigau: the typed pair
+     * r->t reaches "tigau", which canonicalizes to "chigau").
+     * fix121's ktypo probes passed only because the harness
+     * runs every row in one process and ktypo001 (tukue)
+     * primes the flag for the rows below it.  The settings
+     * switch is the user's opt-in, so it doubles as the
+     * opt-in for the pass; off restores automatic (the pass
+     * is inert while the model itself is off anyway).  The
+     * solo-process proof lives in regtest/typo_solo_gates.sh. */
+    pobox_set_typo_kunrei(on ? 1 : 2);
 }
 
 JNIEXPORT void JNICALL

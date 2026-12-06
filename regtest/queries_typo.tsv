@@ -59,6 +59,20 @@ transpo001	typo_transpo	search	nokajo		Syllable transposition (no|ka|jo -> ka|no
 transpo002	typo_transpo	search	dewan		Syllable transposition across the n mora (de|wa|n -> de|n|wa): 電話 family rescued by the transposition tier.
 transpo003	typo_transpo	search	tokoro		Control: a full 40-candidate list; the saturation trigger fires but the swapped variants (kotoro/toroko) have no exact hits, so the list stays the ordinary one, byte-identical.
 transpo004	typo_transpo	search	kotoro		Saturation-trigger proof (v2.1): the classic Baba-Suzuki example; the approximate group saturates the window (71 collected, 67 implausible), so the pass fires on saturation and ところ surfaces at the transposition tier, displacing the implausible tail (docs/typo-model-v2.md).
+# PRIMING CAVEAT (fix127): this file runs every row in ONE
+# process, and ktypo001 below (tukue, a kunrei spelling) sets
+# the engine's sticky typed_kunrei_seen flag, which switches
+# the typed-spelling substitution pass on for ktypo002-005.
+# Those rows therefore do NOT prove the pass fires for a
+# hepburn typist in a fresh process - on device it never did,
+# because automatic mode (the engine default) waits for a
+# kunrei spelling that a hepburn typist never types, and
+# nothing set the mode explicitly.  fix127 wires the Android
+# settings switch to pobox_set_typo_kunrei(1) while the typo
+# model is on; the fresh-process proof (rigau solo, model on
+# vs off, kotoro control) lives in regtest/typo_solo_gates.sh
+# and runs in CI.  Do not read a green ktypo003 here as
+# evidence about device behaviour on its own.
 ktypo001	typo_kunrei	search	tukue		fix121: kunrei-style input (tu = tsu); also switches the typed-spelling substitution pass on for the rows below (automatic mode: on once a kunrei spelling has been typed). expect:机 at the head.
 ktypo002	typo_kunrei	search	rukue		fix121: one wrong key in the typed spelling (r for t: tukue). In canonical spelling rukue / tsukue are not one substitution apart, so 机 used to sit at index 10 graded weak; it must be a strong-tier rescue near the head. expect:机 orig:tukue sub:0:t>r
 ktypo003	typo_kunrei	search	rigau		fix121: r for t in tigau (chigau). 違う was not in the list at all. expect:違う orig:tigau sub:0:t>r
