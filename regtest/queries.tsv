@@ -262,3 +262,11 @@ msp018	motorsport	search	betteru		fix125: standard rendering addition. betteru m
 msp019	motorsport	search	arekkusuarubon		fix126: nickname full name. arekkusuarubon must surface Albon / Alex Albon.
 msp020	motorsport	search	arekkusu		fix126: English given name. arekkusu must surface Alex in the window.
 msp021	motorsport	search	makkusu		fix126: English given name. makkusu must surface Max in the window.
+oku001	okurigana	search	torinaoshi		fix128: okurigana symbol-flood guard. No symbol-headed composite (box char + reading) may appear; torinaoshi composes from real stems only.
+oku002	okurigana	search	tachinaoshi		fix128: same guard; tachinaoshi was symbol-dominated before the fix.
+oku003	okurigana	search	torikuzushi		fix128: same guard.
+oku004	okurigana	search	kakinaoshi		fix128: legitimate okurigana composition control; must keep composing from the kakinaos stem.
+oku005	okurigana	search	t		fix128: single-letter symbol input itself stays (t -> box chars / postal mark).
+sym101	symbol	search	-		fix128: long-vowel mark pattern; exact symbol candidates lead, no approximate noise.
+sym102	symbol	search	dame		fix128: fixture for sym103 (select learns dame).
+sym103	symbol	search	-	select:sym102:0	fix128: with a learned word present, "-" must still lead with the mark, not the learned word (confirm-key mis-commit guard).
