@@ -1273,6 +1273,26 @@ void pobox_set_approx_pass(POBOX_INT on)
 	approx_pass_enabled = (on ? 1 : 0);
 }
 
+/* Whether the pattern holds a letter or a digit.  The
+ * approximate pass matches "pattern + space" with one
+ * mismatch, the space being a wildcard: for a pure-symbol
+ * pattern ("-" for the long-vowel mark) that degenerates
+ * into matching nearly every entry, learned words included,
+ * and they outranked the exact symbol candidates - so the
+ * confirm key committed a learned word instead of the mark.
+ * Symbol-only patterns skip the pass; digit patterns keep
+ * it (numeric-pad behaviour is unchanged). */
+static int
+pat_has_alnum(const UCHAR *pat)
+{
+	for(;*pat;pat++)
+		if((*pat >= 'a' && *pat <= 'z') ||
+		   (*pat >= 'A' && *pat <= 'Z') ||
+		   (*pat >= '0' && *pat <= '9'))
+			return 1;
+	return 0;
+}
+
 /////////////////////////////////////////////////////////////////
 //
 //	Personal typo model v0 (design:
@@ -2268,16 +2288,47 @@ typedef struct {
 	UCHAR *pat;		// query pattern (SEG_OKURIGANA only)
 } ScanJob;
 
+/* Whether a UTF-8 surface starts with kana or kanji - the
+ * only shapes a real okurigana stem word takes.  A lead-byte
+ * range is not enough: U+3012 (postal mark) and the CJK
+ * punctuation block share the 0xE3 lead byte with kana, so
+ * the first codepoint itself is checked against the ranges. */
+static int
+word_starts_kana_kanji(const UCHAR *w)
+{
+	unsigned int cp;
+	if((w[0] & 0xE0) == 0xC0)
+		cp = ((w[0] & 0x1F) << 6) | (w[1] & 0x3F);
+	else if((w[0] & 0xF0) == 0xE0)
+		cp = ((w[0] & 0x0F) << 12) | ((w[1] & 0x3F) << 6) |
+			(w[2] & 0x3F);
+	else
+		return 0;
+	return (cp >= 0x3041 && cp <= 0x309F) ||	/* hiragana */
+		(cp >= 0x30A0 && cp <= 0x30FF) ||	/* katakana, choon */
+		(cp >= 0x3400 && cp <= 0x4DBF) ||	/* kanji ext A */
+		(cp >= 0x4E00 && cp <= 0x9FFF) ||	/* kanji */
+		cp == 0x3005 ||				/* iteration mark */
+		cp == 0x3006;				/* shime */
+}
+
 static int
 okurigana_matches(UCHAR *pat, DicEntry *e, int kanjipat)
 {
 	UCHAR *s = e->pat;
 	int len = strlen(s);
-	if(len == 0) return 0;	/* the original read s[-1] here */
+	/* A one-letter reading is never a stem: the dictionary's
+	 * single-consonant entries are shape symbols (t -> the
+	 * T-junction box chars and the postal mark), and letting
+	 * them compose flooded the candidate list with
+	 * symbol + whole-reading composites (torinaoshi).  The
+	 * surface check keeps two-letter symbol readings and
+	 * Latin-initial entries out the same way. */
+	if(len < 2) return 0;
 	return strncmp(pat,s,len)==0 &&
 		consonant(s[len-1]) &&
 		(!kanjipat) &&
-		(e->word[0] & 0x80);
+		word_starts_kana_kanji(e->word);
 }
 
 static int
@@ -3491,7 +3542,7 @@ search_impl(PoBoxSearchContext *ctx, UCHAR *pat)
 			 * spaced form acts as a subsequence query whose
 			 * hits then suppress the okurigana search). */
 			sprintf(searchpat,"%s%s",pat,ctx->exact ? "" : " ");
-			if(approx_pass_enabled){
+			if(approx_pass_enabled && (kanjipat || pat_has_alnum(pat))){
 				ctx->collect_approx = 1;
 				for(m=1;ctx->ncands< POBOX_COLLECT_MAX && m< 2;m++){
 					scan_segment(ctx,dict,searchpat,m,SEG_WORD,kanjipat);
